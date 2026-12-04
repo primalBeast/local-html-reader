@@ -161,13 +161,18 @@ def test_install_checks_required_repo_files_before_uv_sync():
     assert 'if not exist "README.md"' in check
     assert 'if not exist "pyproject.toml"' in check
     assert 'if not exist "uv.lock"' in check
-    assert 'if not exist "lhr\\."' in check
+    assert 'if not exist "lhr\\cli.py"' in check
+    assert 'if not exist "frontend\\dist\\index.html"' in check
     for name in REQUIRED_REPO_FILES:
         assert f"set MISSING=%MISSING% {name}" in check
+    assert "set MISSING=%MISSING% frontend\\dist\\index.html" in check
     assert f'call :say "{INCOMPLETE_COPY_MESSAGE}"' in check
     missing_block = check[check.index("if defined MISSING"):]
     assert 'set "FAILED=1"' in missing_block
     assert "goto :summary" in missing_block
+    # The later frontend bundle check can stay as a second safety net.
+    later = text[sync_at:]
+    assert 'if not exist "frontend\\dist\\index.html"' in later
 
 
 def test_install_does_not_assume_a_git_clone():
@@ -188,9 +193,14 @@ def test_make_release_zip_uses_git_archive():
     assert "--format=zip" in text
     assert 'set "BASENAME=local-html-reader-%VERSION%-%SHORT%"' in text
     assert "%BASENAME%.zip" in text
-    assert "[WARN]" in text
-    assert "working tree has uncommitted or untracked files" in text
     assert "This script needs Git to build a clean zip from a commit." in text
+    assert "git status --porcelain --untracked-files=no" in text
+    assert "git ls-files --others --exclude-standard" in text
+    assert "[FAIL] Tracked files have uncommitted changes." in text
+    assert "if defined DIRTY_TRACKED if not defined REV_GIVEN" in text
+    assert "exit /b 1" in text.split("if defined DIRTY_TRACKED if not defined REV_GIVEN", 1)[1]
+    assert "[WARN] The working tree has untracked files." in text
+    assert "pass that revision as an argument" in text
     code = "\n".join(_code_lines("scripts/make-release-zip.cmd"))
     assert "git archive" in code
 
@@ -213,5 +223,17 @@ def test_git_archive_includes_required_repo_files(tmp_path):
     assert "README.md" in names
     assert "pyproject.toml" in names
     assert "uv.lock" in names
+    assert "frontend/dist/index.html" in names or any(
+        name.endswith("frontend/dist/index.html") for name in names
+    )
     assert any(name == "lhr/" or name.startswith("lhr/") for name in names)
     assert not any(name.startswith(".venv/") or name.startswith("node_modules/") for name in names)
+
+
+def test_pyproject_has_one_version_line():
+    lines = [
+        line
+        for line in (ROOT / "pyproject.toml").read_text().splitlines()
+        if line.startswith("version = ")
+    ]
+    assert lines == ['version = "0.1.0"']

@@ -5,9 +5,14 @@ cd /d "%~dp0.."
 rem Build a clean zip from a committed revision with git archive.
 rem Usage: scripts\make-release-zip.cmd [revision]
 rem The default revision is HEAD. Uncommitted and untracked files are not included.
+rem If tracked files are modified, the script refuses unless you pass a revision.
 
-set "REV=%~1"
-if "%REV%"=="" set "REV=HEAD"
+set "REV_GIVEN=%~1"
+if not defined REV_GIVEN (
+  set "REV=HEAD"
+) else (
+  set "REV=%REV_GIVEN%"
+)
 
 git --version >nul 2>&1
 if errorlevel 1 (
@@ -34,10 +39,23 @@ if not defined VERSION (
   exit /b 1
 )
 
-set "DIRTY="
-for /f "usebackq delims=" %%L in (`git status --porcelain`) do set "DIRTY=1"
-if defined DIRTY (
-  echo [WARN] The working tree has uncommitted or untracked files.
+set "DIRTY_TRACKED="
+set "UNTRACKED="
+rem Porcelain lines other than untracked "??" mean a tracked file was changed.
+for /f "usebackq delims=" %%L in (`git status --porcelain --untracked-files=no`) do set "DIRTY_TRACKED=1"
+for /f "usebackq delims=" %%L in (`git ls-files --others --exclude-standard`) do set "UNTRACKED=1"
+
+if defined DIRTY_TRACKED if not defined REV_GIVEN (
+  echo [FAIL] Tracked files have uncommitted changes.
+  echo        Commit or stash them first. To zip a specific commit anyway, pass that revision as an argument.
+  exit /b 1
+)
+if defined DIRTY_TRACKED (
+  echo [WARN] Tracked files have uncommitted changes.
+  echo        This zip is built from %REV% at %SHORT% only, so those changes are not included.
+)
+if defined UNTRACKED (
+  echo [WARN] The working tree has untracked files.
   echo        This zip is built from %REV% at %SHORT% only, so those local files are not included.
 )
 

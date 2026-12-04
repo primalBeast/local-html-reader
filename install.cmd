@@ -51,7 +51,8 @@ set "MISSING="
 if not exist "README.md" set MISSING=%MISSING% README.md
 if not exist "pyproject.toml" set MISSING=%MISSING% pyproject.toml
 if not exist "uv.lock" set MISSING=%MISSING% uv.lock
-if not exist "lhr\." set MISSING=%MISSING% lhr
+if not exist "lhr\cli.py" set MISSING=%MISSING% lhr
+if not exist "frontend\dist\index.html" set MISSING=%MISSING% frontend\dist\index.html
 if defined MISSING (
   call :say "[FAIL] Missing:%MISSING%"
   call :say "This copy is incomplete. Download a fresh ZIP from GitHub."
