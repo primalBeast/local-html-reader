@@ -1,18 +1,44 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onMount, untrack } from 'svelte';
   import Tree from './lib/Tree.svelte';
   import SearchField from './lib/SearchField.svelte';
   import PathContextMenu from './lib/PathContextMenu.svelte';
   import ProjectContextMenu from './lib/ProjectContextMenu.svelte';
   import { api, historyFromUnknown, searchFlagsFromUnknown, setApiProject, viewUrl, windowsFullPath, windowsRelPath, type DocumentHit, type Project, type Root, type SearchHistoryItem, type SearchWorker, type Settings, type TreeNode } from './lib/api';
   import PdfViewer, { type PdfFindApi, type PdfFindLayer, type PdfZoomAnchor } from './lib/PdfViewer.svelte';
-  import CopyPopup from './lib/CopyPopup.svelte';
   import { applyFinds, reveal } from './lib/pageFind';
   import HelpDialog from './lib/HelpDialog.svelte';
   import { copyImageToClipboard, copyToClipboard, selectedTextIn, wordAtPoint } from './lib/wordAtPoint';
   import { hashForSameFile, revealHash } from './lib/inPageLink';
   import { attachSideIndex, type ContentsZoomAnchor, type SideIndexController } from './lib/sideIndex';
   import { focusFirstMenuItem, onMenuKeydown } from './lib/menuKeys';
+  import BookmarkEditor from './lib/BookmarkEditor.svelte';
+  import BookmarksPanel from './lib/BookmarksPanel.svelte';
+  import BookmarkContextMenu from './lib/BookmarkContextMenu.svelte';
+  import {
+    anchorFromRange,
+    anchorFromViewport,
+    clearHighlights,
+    handleBookmarkShortcut,
+    htmlReadingPosition,
+    nextStoredStatus,
+    pdfAnchor,
+    pdfReadingPosition,
+    refreshHighlights,
+    resolveInDocument,
+    resolveInPdf,
+    restoreHtmlPosition,
+    restorePdfPosition,
+    scrollToResolution,
+    watchHighlights,
+    type Anchor,
+    type BookmarkKind,
+    type BookmarkStatus,
+    type HighlightResult,
+    type HighlightTarget,
+    type ReadingPosition,
+  } from './lib/anchor';
+  import { bookmarksApi, type Bookmark, type ReadingPositionRow } from './lib/bookmarksApi';
   import {
     applyWheelZoom,
     axisCanScroll,
@@ -521,9 +547,6 @@
   let showSyncContents = $state(false);
   let pdfRootEl = $state<HTMLElement | null>(null);
   let heldHtml = $state<DocumentHit | null>(null);
-  let htmlCopyMenu = $state<{ x: number; y: number; text: string; image: HTMLImageElement | null } | null>(
-    null,
-  );
   let iframeCopyCleanup: (() => void) | null = null;
   let listQuery = $state('');
   let listMarks = $state<HTMLElement[]>([]);
@@ -705,6 +728,12 @@
     if (JSON.stringify(nextPage) !== JSON.stringify(pageHistory)) {
       pageHistory = nextPage;
       cacheHistory(PAGE_HISTORY_STORAGE, nextPage);
+    }
+    const bmEpoch = Number(s.bookmarks_epoch || 0);
+    if (bmEpoch !== bookmarksEpoch) {
+      const first = bookmarksEpoch < 0;
+      bookmarksEpoch = bmEpoch;
+      if (!first) void loadBookmarks();
     }
     const epoch = Number(s.projects_epoch || 0);
     if (epoch !== projectsEpoch) {
@@ -1068,6 +1097,487 @@
     }
   }
 
+  // ---------------------------------------------------------------- bookmarks
+
+  let sideTab = $state<'documents' | 'bookmarks'>('documents');
+  let bookmarks = $state<Bookmark[]>([]);
+  let bookmarkTags = $state<string[]>([]);
+  let recentReading = $state<ReadingPositionRow[]>([]);
+  let bookmarkTagFilter = $state<string[]>([]);
+  let bookmarksEpoch = -1;
+  let bookmarkNotice = $state<string | null>(null);
+  let bookmarkNoticeTimer: ReturnType<typeof setTimeout> | undefined;
+  type EditorState = {
+    mode: 'new' | 'edit';
+    id?: string;
+    slug: string;
+    root_id: string;
+    rel: string;
+    kind: BookmarkKind;
+    anchor: Anchor | null;
+    quote: string;
+    label: string;
+    note: string;
+    tags: string[];
+  };
+  let bookmarkEditor = $state<EditorState | null>(null);
+  let bookmarkError = $state<string | null>(null);
+  let selectionButton = $state<{ x: number; y: number; range: Range } | null>(null);
+  let docMenu = $state<{ x: number; y: number; text: string; image: HTMLImageElement | null; range: Range | null } | null>(null);
+  /** Bookmark to show once its document has loaded (instead of the saved reading position). */
+  let pendingBookmarkNav: Bookmark | null = null;
+  let highlightStatusTimer: ReturnType<typeof setTimeout> | undefined;
+  let pdfScrollCleanup: (() => void) | null = null;
+
+  type ReadingState = {
+    slug: string;
+    key: string;
+    root_id: string;
+    rel: string;
+    pos: ReadingPosition | null;
+    dirty: boolean;
+    ready: boolean;
+  };
+  let readingState: ReadingState | null = null;
+  let readingTimer: ReturnType<typeof setTimeout> | undefined;
+  const POSITION_SAVE_DELAY_MS = 2000;
+
+  function showBookmarkNotice(text: string) {
+    bookmarkNotice = text;
+    clearTimeout(bookmarkNoticeTimer);
+    bookmarkNoticeTimer = setTimeout(() => (bookmarkNotice = null), 5000);
+  }
+
+  async function loadBookmarks() {
+    const slug = currentSlug;
+    if (!slug) {
+      bookmarks = [];
+      bookmarkTags = [];
+      return;
+    }
+    try {
+      const res = await bookmarksApi.list(slug);
+      if (slug !== currentSlug) return;
+      bookmarks = res.bookmarks;
+      bookmarkTags = res.tags;
+      bookmarkTagFilter = bookmarkTagFilter.filter((t) => res.tags.includes(t));
+      repaintOpenHighlights();
+    } catch {
+      /* the panel keeps what it had */
+    }
+  }
+
+  async function loadRecent() {
+    const slug = currentSlug;
+    if (!slug) {
+      recentReading = [];
+      return;
+    }
+    try {
+      const res = await bookmarksApi.recent(slug, 10);
+      if (slug === currentSlug) recentReading = res.positions;
+    } catch {
+      /* ignore */
+    }
+  }
+
+  function hitFromRef(rootId: string, rel: string, info: { root_path: string; size: number; mtime: number }): DocumentHit {
+    const parts = rel.split('/');
+    return {
+      root_id: rootId,
+      root_path: info.root_path,
+      rel,
+      name: parts[parts.length - 1] || rel,
+      size: info.size,
+      mtime: info.mtime,
+    };
+  }
+
+  function docMtime(): number | null {
+    return selected?.mtime ? selected.mtime : null;
+  }
+
+  function pdfParts(): { scroller: HTMLElement; host: HTMLElement } | null {
+    const host = pdfRootEl;
+    const scroller = host?.parentElement;
+    return host && scroller ? { host, scroller } : null;
+  }
+
+  function isSelectedLoaded(): boolean {
+    return Boolean(selected) && loadedKey === docKey(selected) && openingKey !== docKey(selected);
+  }
+
+  // ---- reading positions: saved 2 s after scrolling stops, and on switch / close
+
+  function startReading(doc: DocumentHit) {
+    flushReading(false);
+    readingState = currentSlug
+      ? { slug: currentSlug, key: docKey(doc), root_id: doc.root_id, rel: doc.rel, pos: null, dirty: false, ready: false }
+      : null;
+  }
+
+  function currentReadingPosition(): ReadingPosition | null {
+    if (!selected || !readingState || readingState.key !== docKey(selected)) return null;
+    if (isPdfHit(selected)) {
+      const p = pdfParts();
+      return p ? pdfReadingPosition(p.scroller, p.host) : null;
+    }
+    const doc = iframeDoc();
+    return doc ? htmlReadingPosition(doc) : null;
+  }
+
+  function noteReadingScroll() {
+    if (!readingState?.ready) return;
+    const pos = currentReadingPosition();
+    if (!pos) return;
+    readingState.pos = pos;
+    readingState.dirty = true;
+    clearTimeout(readingTimer);
+    readingTimer = setTimeout(() => flushReading(false), POSITION_SAVE_DELAY_MS);
+  }
+
+  function flushReading(closing: boolean) {
+    clearTimeout(readingTimer);
+    const s = readingState;
+    if (!s?.dirty || !s.pos) return;
+    s.dirty = false;
+    void bookmarksApi
+      .savePosition(s.slug, s.root_id, s.rel, s.pos, closing)
+      .then(() => {
+        if (!closing) void loadRecent();
+      })
+      .catch(() => undefined);
+  }
+
+  /** After a document loads: go to a pending bookmark, or resume the saved position. */
+  async function resumeReading(kind: 'html' | 'pdf') {
+    const doc = selected;
+    const state = readingState;
+    if (!doc || !state || state.key !== docKey(doc)) return;
+    const nav = pendingBookmarkNav && docKey(pendingBookmarkNav) === state.key ? pendingBookmarkNav : null;
+    pendingBookmarkNav = null;
+    if (nav) {
+      goToBookmarkInOpenDoc(nav);
+    } else {
+      try {
+        const res = await bookmarksApi.position(state.slug, doc.root_id, doc.rel);
+        if (readingState !== state || !selected || docKey(selected) !== state.key) return;
+        const pos = res.position;
+        if (pos) {
+          if (kind === 'pdf') {
+            const p = pdfParts();
+            if (p) restorePdfPosition(p.scroller, p.host, pos);
+          } else {
+            const fdoc = iframeDoc();
+            if (fdoc) restoreHtmlPosition(fdoc, pos.fraction);
+          }
+        }
+      } catch {
+        /* start at the top */
+      }
+    }
+    if (readingState === state) state.ready = true;
+  }
+
+  // ---- highlights and statuses for the open document
+
+  function openDocBookmarks(): Bookmark[] {
+    if (!selected) return [];
+    return bookmarks.filter((b) => b.root_id === selected!.root_id && b.rel === selected!.rel);
+  }
+
+  function highlightTargets(): HighlightTarget[] {
+    return openDocBookmarks().map((b) => ({
+      id: b.id,
+      kind: b.kind,
+      status: b.stored_status ?? b.status,
+      anchor: b.anchor,
+    }));
+  }
+
+  function repaintOpenHighlights(): HighlightResult[] {
+    if (!selected || isPdfHit(selected)) return [];
+    const doc = iframeDoc();
+    if (!doc || iframeEl?.dataset.readyKey !== docKey(selected)) return [];
+    try {
+      return refreshHighlights(doc, highlightTargets(), docMtime());
+    } catch {
+      return [];
+    }
+  }
+
+  /** Stored status follows what was found, but only downgrades from exact (Confirm upgrades). */
+  function syncStatuses(found: { id: string; status: BookmarkStatus }[]) {
+    const slug = currentSlug;
+    if (!slug) return;
+    for (const f of found) {
+      const b = bookmarks.find((x) => x.id === f.id);
+      if (!b) continue;
+      const stored = b.stored_status ?? b.status;
+      const next = nextStoredStatus(stored, f.status);
+      if (next !== stored) void bookmarksApi.update(slug, b.id, { status: next }).catch(() => undefined);
+    }
+  }
+
+  /** Check statuses once the page has settled, so script-built pages are not downgraded too early. */
+  function scheduleStatusCheck() {
+    clearTimeout(highlightStatusTimer);
+    const key = docKey(selected);
+    highlightStatusTimer = setTimeout(() => {
+      if (!selected || docKey(selected) !== key) return;
+      if (isPdfHit(selected)) {
+        const p = pdfParts();
+        if (!p) return;
+        syncStatuses(openDocBookmarks().map((b) => ({ id: b.id, status: resolveInPdf(p.host, b.anchor, docMtime()).status })));
+        return;
+      }
+      const results = repaintOpenHighlights();
+      syncStatuses(results.map((r) => ({ id: r.id, status: r.resolution.status })));
+    }, 1500);
+  }
+
+  // ---- go to a bookmark
+
+  function goToBookmarkInOpenDoc(b: Bookmark) {
+    if (!selected) return;
+    if (isPdfHit(selected)) {
+      const p = pdfParts();
+      if (p) restorePdfPosition(p.scroller, p.host, b.anchor);
+      return;
+    }
+    const doc = iframeDoc();
+    if (!doc) return;
+    scrollToResolution(doc, resolveInDocument(doc, b.kind, b.anchor, docMtime()));
+  }
+
+  function openBookmark(b: Bookmark) {
+    if (b.status === 'missing' || !b.doc?.exists) {
+      showBookmarkNotice('That document is missing. The bookmark is kept until you delete it.');
+      return;
+    }
+    const hit = hitFromRef(b.root_id, b.rel, b.doc);
+    if (selected && docKey(selected) === docKey(hit) && isSelectedLoaded()) {
+      goToBookmarkInOpenDoc(b);
+      return;
+    }
+    pendingBookmarkNav = b;
+    void openDoc(hit);
+  }
+
+  function openRecent(p: ReadingPositionRow) {
+    const hit = hitFromRef(p.root_id, p.rel, p.doc);
+    if (selected && docKey(selected) === docKey(hit)) return;
+    pendingBookmarkNav = null;
+    void openDoc(hit);
+  }
+
+  // ---- create / edit
+
+  function frameSelectionRange(doc: Document): Range | null {
+    const sel = doc.getSelection();
+    if (!sel || sel.rangeCount === 0 || sel.isCollapsed) return null;
+    const range = sel.getRangeAt(0);
+    if (!range.toString().trim()) return null;
+    const body = doc.body;
+    if (body && !body.contains(range.commonAncestorContainer)) return null;
+    return range.cloneRange();
+  }
+
+  function defaultLabel(kind: BookmarkKind, anchor: Anchor, doc: DocumentHit): string {
+    if (kind === 'passage' && anchor.quote) {
+      return anchor.quote.length > 60 ? `${anchor.quote.slice(0, 60).trimEnd()}…` : anchor.quote;
+    }
+    return anchor.heading_text || (anchor.page ? `${doc.name} · page ${anchor.page}` : doc.name);
+  }
+
+  /** Ctrl+D, the toolbar button, the context menu and the selection button all come here. */
+  function openBookmarkEditor(fromRange: Range | null = null) {
+    if (bookmarkEditor) return;
+    const doc = selected;
+    const slug = currentSlug;
+    if (!doc || !slug) return;
+    selectionButton = null;
+    let anchor: Anchor | null = null;
+    let kind: BookmarkKind = 'spot';
+    if (isPdfHit(doc)) {
+      const p = pdfParts();
+      if (!p) return;
+      const sel = window.getSelection();
+      const text = sel && !sel.isCollapsed && sel.rangeCount && p.host.contains(sel.getRangeAt(0).commonAncestorContainer) ? sel.toString() : '';
+      anchor = pdfAnchor(p.scroller, p.host, text, docMtime());
+      kind = anchor.quote ? 'passage' : 'spot';
+    } else {
+      const fdoc = iframeDoc();
+      if (!fdoc) return;
+      const range = fromRange ?? frameSelectionRange(fdoc);
+      if (range) {
+        anchor = anchorFromRange(fdoc, range, docMtime());
+        if (anchor) kind = 'passage';
+      }
+      if (!anchor) anchor = anchorFromViewport(fdoc, docMtime());
+    }
+    bookmarkError = null;
+    bookmarkEditor = {
+      mode: 'new',
+      slug,
+      root_id: doc.root_id,
+      rel: doc.rel,
+      kind,
+      anchor,
+      quote: kind === 'passage' ? anchor.quote : '',
+      label: defaultLabel(kind, anchor, doc),
+      note: '',
+      tags: [],
+    };
+  }
+
+  function editBookmark(b: Bookmark) {
+    if (!currentSlug) return;
+    bookmarkError = null;
+    bookmarkEditor = {
+      mode: 'edit',
+      id: b.id,
+      slug: currentSlug,
+      root_id: b.root_id,
+      rel: b.rel,
+      kind: b.kind,
+      anchor: null,
+      quote: b.kind === 'passage' ? b.anchor.quote : '',
+      label: b.label,
+      note: b.note,
+      tags: [...b.tags],
+    };
+  }
+
+  async function saveBookmarkEditor(value: { label: string; note: string; tags: string[] }) {
+    const ed = bookmarkEditor;
+    if (!ed) return;
+    try {
+      if (ed.mode === 'new' && ed.anchor) {
+        await bookmarksApi.create(ed.slug, {
+          root_id: ed.root_id,
+          rel: ed.rel,
+          kind: ed.kind,
+          label: value.label,
+          note: value.note,
+          tags: value.tags,
+          anchor: ed.anchor,
+        });
+        showBookmarkNotice('Bookmark saved.');
+      } else if (ed.id) {
+        await bookmarksApi.update(ed.slug, ed.id, value);
+      }
+      bookmarkEditor = null;
+      await loadBookmarks();
+    } catch (err) {
+      bookmarkError = err instanceof Error ? err.message : String(err);
+    }
+  }
+
+  async function deleteBookmark(b: { id: string; label: string }) {
+    const slug = currentSlug;
+    if (!slug) return;
+    if (!window.confirm(`Delete the bookmark “${b.label}”?`)) return;
+    try {
+      await bookmarksApi.remove(slug, b.id);
+      if (bookmarkEditor?.id === b.id) bookmarkEditor = null;
+      await loadBookmarks();
+    } catch (err) {
+      showBookmarkNotice(err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  /**
+   * Confirm an approximate/changed bookmark: re-anchor to what is shown now and mark it exact.
+   * Selected text becomes the passage; a found quote is kept; otherwise it becomes a spot here.
+   */
+  async function confirmBookmark(b: Bookmark) {
+    const slug = currentSlug;
+    if (!slug) return;
+    if (!selected || docKey(selected) !== docKey(b) || !isSelectedLoaded()) {
+      openBookmark(b);
+      showBookmarkNotice('Opened the best match. Check the place (select the passage if you like), then press Confirm again.');
+      return;
+    }
+    let anchor: Anchor | null = null;
+    let kind: BookmarkKind = b.kind;
+    if (isPdfHit(selected)) {
+      const p = pdfParts();
+      if (!p) return;
+      anchor = pdfAnchor(p.scroller, p.host, b.anchor.quote, docMtime());
+    } else {
+      const doc = iframeDoc();
+      if (!doc) return;
+      const range = frameSelectionRange(doc);
+      if (range) {
+        anchor = anchorFromRange(doc, range, docMtime());
+        kind = 'passage';
+      }
+      if (!anchor) {
+        const res = resolveInDocument(doc, b.kind, b.anchor, docMtime());
+        if (res.method === 'quote' && res.range) anchor = anchorFromRange(doc, res.range, docMtime());
+      }
+      if (!anchor) {
+        anchor = anchorFromViewport(doc, docMtime());
+        kind = 'spot';
+      }
+    }
+    try {
+      await bookmarksApi.update(slug, b.id, { anchor, kind, status: 'exact' });
+      await loadBookmarks();
+      showBookmarkNotice(kind === 'passage' ? 'Confirmed. The passage is highlighted again.' : 'Confirmed at the place shown now.');
+    } catch (err) {
+      showBookmarkNotice(err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  function toggleBookmarkTag(tag: string) {
+    bookmarkTagFilter = bookmarkTagFilter.includes(tag)
+      ? bookmarkTagFilter.filter((t) => t !== tag)
+      : [...bookmarkTagFilter, tag];
+  }
+
+  /** Floating “Bookmark this” button over a text selection in the document. */
+  function updateSelectionButton(doc: Document) {
+    const frame = iframeEl;
+    const range = frameSelectionRange(doc);
+    if (!frame || !range) {
+      selectionButton = null;
+      return;
+    }
+    const rects = range.getClientRects();
+    const last = rects.length ? rects[rects.length - 1] : range.getBoundingClientRect();
+    const box = frame.getBoundingClientRect();
+    const x = Math.min(box.right - 130, Math.max(box.left + 4, box.left + last.right - 40));
+    const y = Math.min(box.bottom - 34, Math.max(box.top + 4, box.top + last.bottom + 6));
+    selectionButton = { x, y, range };
+  }
+
+  function attachPdfReading(root: HTMLElement) {
+    pdfScrollCleanup?.();
+    const scroller = root.parentElement;
+    if (!scroller) return;
+    const onScroll = () => noteReadingScroll();
+    scroller.addEventListener('scroll', onScroll, { passive: true });
+    pdfScrollCleanup = () => scroller.removeEventListener('scroll', onScroll);
+  }
+
+  $effect(() => {
+    const slug = currentSlug;
+    untrack(() => {
+      flushReading(false);
+      bookmarkTagFilter = [];
+      if (!slug) {
+        bookmarks = [];
+        bookmarkTags = [];
+        recentReading = [];
+        return;
+      }
+      void loadBookmarks();
+      void loadRecent();
+    });
+  });
+
   async function openDoc(doc: DocumentHit) {
     const key = docKey(doc);
     const same =
@@ -1078,6 +1588,11 @@
       onUserOpenDocument();
       return;
     }
+    startReading(doc);
+    selectionButton = null;
+    clearTimeout(highlightStatusTimer);
+    pdfScrollCleanup?.();
+    pdfScrollCleanup = null;
     openingKey = key;
     pageSummary = '';
     syncIndex = null;
@@ -1543,6 +2058,7 @@
       onDocumentWheel(event);
     };
     const onFrameKey = (event: KeyboardEvent) => {
+      if (handleBookmarkShortcut(event, () => openBookmarkEditor())) return;
       onZoomKey(event);
     };
     doc.addEventListener('wheel', onFrameWheel, { capture: true, passive: false });
@@ -1551,15 +2067,16 @@
       const text =
         selectedTextIn(doc.body ?? doc) || wordAtPoint(doc, event.clientX, event.clientY);
       const img = event.target instanceof HTMLImageElement ? event.target : null;
-      if (!text && !img) return;
       event.preventDefault();
       event.stopPropagation();
       const rect = frame.getBoundingClientRect();
-      htmlCopyMenu = {
+      selectionButton = null;
+      docMenu = {
         x: event.clientX + rect.left,
         y: event.clientY + rect.top,
         text,
         image: text ? null : img,
+        range: frameSelectionRange(doc),
       };
     };
     doc.addEventListener('contextmenu', handler);
@@ -1585,6 +2102,37 @@
       revealHash(doc, hash);
     };
     doc.addEventListener('click', onLink, true);
+    const view = doc.defaultView;
+    const onFrameScroll = () => {
+      selectionButton = null;
+      noteReadingScroll();
+    };
+    view?.addEventListener('scroll', onFrameScroll, { passive: true });
+    const onFrameMouseDown = () => {
+      selectionButton = null;
+    };
+    const onFrameSelectEnd = () => {
+      setTimeout(() => updateSelectionButton(doc), 0);
+    };
+    doc.addEventListener('mousedown', onFrameMouseDown, true);
+    doc.addEventListener('mouseup', onFrameSelectEnd, true);
+    doc.addEventListener('keyup', onFrameSelectEnd, true);
+    const isCurrent = Boolean(selected && !isPdfHit(selected) && frame.dataset.readyKey === docKey(selected));
+    let stopHighlights: () => void = () => undefined;
+    if (isCurrent) {
+      requestAnimationFrame(() => {
+        if (iframeDoc() !== doc) return;
+        void resumeReading('html').then(() => {
+          if (iframeDoc() !== doc) return;
+          repaintOpenHighlights();
+          scheduleStatusCheck();
+        });
+      });
+      // Pages that rebuild their own content: re-resolve and repaint after it settles.
+      stopHighlights = watchHighlights(doc, () => {
+        if (iframeDoc() === doc) repaintOpenHighlights();
+      });
+    }
     const indexCtl = attachSideIndex(
       doc,
       frame.dataset.pageUrl || '',
@@ -1611,6 +2159,16 @@
       doc.removeEventListener('keydown', onFrameKey, true);
       doc.removeEventListener('contextmenu', handler);
       doc.removeEventListener('click', onLink, true);
+      view?.removeEventListener('scroll', onFrameScroll);
+      doc.removeEventListener('mousedown', onFrameMouseDown, true);
+      doc.removeEventListener('mouseup', onFrameSelectEnd, true);
+      doc.removeEventListener('keyup', onFrameSelectEnd, true);
+      stopHighlights();
+      try {
+        clearHighlights(doc);
+      } catch {
+        /* frame already gone */
+      }
       indexCtl.destroy();
       if (sideIndexCtl === indexCtl) sideIndexCtl = null;
       syncIndex = null;
@@ -1619,7 +2177,7 @@
   }
 
   async function copyHtmlSelection() {
-    const menu = htmlCopyMenu;
+    const menu = docMenu;
     if (!menu) return;
     try {
       if (menu.text) await copyToClipboard(menu.text);
@@ -1627,7 +2185,7 @@
     } catch {
       if (menu.text) await copyToClipboard(menu.text);
     }
-    htmlCopyMenu = null;
+    docMenu = null;
   }
 
   function onPdfApi(api: PdfFindApi) {
@@ -1674,6 +2232,10 @@
     if (selected && isPdfHit(selected)) {
       loadedKey = docKey(selected);
       if (openingKey === loadedKey) openingKey = null;
+      attachPdfReading(root);
+      requestAnimationFrame(() => {
+        void resumeReading('pdf').then(() => scheduleStatusCheck());
+      });
     }
     scheduleDocFind(Boolean(listQuery.trim()), 'both');
   }
@@ -1692,6 +2254,7 @@
   }
 
   function onKeydown(event: KeyboardEvent) {
+    if (handleBookmarkShortcut(event, () => openBookmarkEditor())) return;
     if (onZoomKey(event)) return;
     if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'f' && selected) {
       event.preventDefault();
@@ -1874,7 +2437,19 @@
     window.addEventListener('click', onWindowClick);
     window.addEventListener('resize', onResize);
     window.addEventListener('wheel', onBlockedZoomWheel, { capture: true, passive: false });
+    const onPageHide = () => flushReading(true);
+    const onVisibility = () => {
+      if (document.visibilityState === 'hidden') flushReading(true);
+    };
+    window.addEventListener('pagehide', onPageHide);
+    window.addEventListener('beforeunload', onPageHide);
+    document.addEventListener('visibilitychange', onVisibility);
     return () => {
+      flushReading(true);
+      pdfScrollCleanup?.();
+      window.removeEventListener('pagehide', onPageHide);
+      window.removeEventListener('beforeunload', onPageHide);
+      document.removeEventListener('visibilitychange', onVisibility);
       iframeCopyCleanup?.();
       stopWatch();
       clearInterval(healthTick);
@@ -2069,8 +2644,45 @@
     style={`grid-template-columns: ${sidebarWidth}px 6px minmax(0, 1fr);`}
   >
     <section class="pane sidebar">
+      <div class="side-tabs" role="tablist" aria-label="Left pane">
+        <button
+          type="button"
+          role="tab"
+          class="side-tab"
+          class:on={sideTab === 'documents'}
+          aria-selected={sideTab === 'documents'}
+          onclick={() => (sideTab = 'documents')}
+        >Documents</button>
+        <button
+          type="button"
+          role="tab"
+          class="side-tab"
+          class:on={sideTab === 'bookmarks'}
+          aria-selected={sideTab === 'bookmarks'}
+          onclick={() => {
+            sideTab = 'bookmarks';
+            void loadRecent();
+          }}
+        >Bookmarks{#if bookmarks.length}<span class="side-tab-count">{bookmarks.length}</span>{/if}</button>
+      </div>
+      {#if sideTab === 'bookmarks'}
+        <div class="scroll">
+          <BookmarksPanel
+            {bookmarks}
+            tags={bookmarkTags}
+            recent={recentReading}
+            selectedTags={bookmarkTagFilter}
+            openKey={selected ? docKey(selected) : null}
+            onToggleTag={toggleBookmarkTag}
+            onOpenBookmark={openBookmark}
+            onOpenRecent={openRecent}
+            onEdit={editBookmark}
+            onDelete={(b) => void deleteBookmark(b)}
+            onConfirm={(b) => void confirmBookmark(b)}
+          />
+        </div>
+      {:else}
       <div class="pane-head">
-        <h2>Documents</h2>
         <SearchField
           value={query}
           placeholder="Search documents"
@@ -2162,6 +2774,7 @@
           {/each}
         </ol>
       {/if}
+      {/if}
     </section>
 
     <button
@@ -2190,6 +2803,12 @@
                   openPathMenu(e, selected.root_path, selected.rel, true, selected.root_id);
                 }}
               >{windowsRelPath(selected.rel)}</code>
+              <button
+                class="btn-ghost btn-small bookmark-btn"
+                type="button"
+                title="Bookmark this spot, or the selected text (Ctrl+D)"
+                onclick={() => openBookmarkEditor()}
+              >Bookmark</button>
             </div>
             {#if pageSummary}
               <div class="doc-pages">{pageSummary}</div>
@@ -2336,6 +2955,7 @@
               onPageProgress={onPdfPageProgress}
               onApi={onPdfApi}
               onPdfFind={onPdfFindUpdate}
+              onBookmark={() => openBookmarkEditor()}
             />
           {/if}
         </div>
@@ -2448,13 +3068,58 @@
   />
 {/if}
 
-{#if htmlCopyMenu}
-  <CopyPopup
-    x={htmlCopyMenu.x}
-    y={htmlCopyMenu.y}
+{#if docMenu}
+  <BookmarkContextMenu
+    x={docMenu.x}
+    y={docMenu.y}
+    canCopy={Boolean(docMenu.text || docMenu.image)}
     onCopy={copyHtmlSelection}
+    onBookmark={() => {
+      const range = docMenu?.range ?? null;
+      docMenu = null;
+      openBookmarkEditor(range);
+    }}
     onClose={() => {
-      htmlCopyMenu = null;
+      docMenu = null;
+    }}
+  />
+{/if}
+
+{#if selectionButton}
+  <button
+    class="bookmark-selection-btn"
+    type="button"
+    style={`left:${selectionButton.x}px;top:${selectionButton.y}px`}
+    onmousedown={(e) => e.preventDefault()}
+    onclick={() => {
+      const range = selectionButton?.range ?? null;
+      selectionButton = null;
+      openBookmarkEditor(range);
+    }}
+  >Bookmark this</button>
+{/if}
+
+{#if bookmarkNotice}
+  <div class="bookmark-notice" role="status">{bookmarkNotice}</div>
+{/if}
+
+{#if bookmarkEditor}
+  <BookmarkEditor
+    title={bookmarkEditor.mode === 'new' ? (bookmarkEditor.kind === 'passage' ? 'Bookmark passage' : 'Bookmark this spot') : 'Edit bookmark'}
+    quote={bookmarkEditor.quote}
+    label={bookmarkEditor.label}
+    note={bookmarkEditor.note}
+    tags={bookmarkEditor.tags}
+    suggestions={bookmarkTags}
+    canDelete={bookmarkEditor.mode === 'edit'}
+    error={bookmarkError}
+    onSave={saveBookmarkEditor}
+    onDelete={() => {
+      const ed = bookmarkEditor;
+      if (ed?.id) void deleteBookmark({ id: ed.id, label: ed.label });
+    }}
+    onCancel={() => {
+      bookmarkEditor = null;
     }}
   />
 {/if}

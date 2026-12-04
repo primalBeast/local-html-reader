@@ -120,6 +120,7 @@ export type Settings = {
   last_document: { root_id: string; rel: string } | null;
   last_project_slug: string | null;
   projects_epoch: number;
+  bookmarks_epoch?: number;
   sidebar_width: number;
   search_history: SearchHistoryItem[];
   page_search_history: SearchHistoryItem[];
