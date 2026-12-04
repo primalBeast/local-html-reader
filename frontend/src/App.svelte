@@ -5,14 +5,33 @@
   import PathContextMenu from './lib/PathContextMenu.svelte';
   import ProjectContextMenu from './lib/ProjectContextMenu.svelte';
   import { api, historyFromUnknown, searchFlagsFromUnknown, setApiProject, viewUrl, windowsFullPath, windowsRelPath, type DocumentHit, type Project, type Root, type SearchHistoryItem, type SearchWorker, type Settings, type TreeNode } from './lib/api';
-  import PdfViewer, { type PdfFindApi, type PdfFindLayer } from './lib/PdfViewer.svelte';
+  import PdfViewer, { type PdfFindApi, type PdfFindLayer, type PdfZoomAnchor } from './lib/PdfViewer.svelte';
   import CopyPopup from './lib/CopyPopup.svelte';
   import { applyFinds, reveal } from './lib/pageFind';
   import HelpDialog from './lib/HelpDialog.svelte';
   import { copyImageToClipboard, copyToClipboard, selectedTextIn, wordAtPoint } from './lib/wordAtPoint';
   import { hashForSameFile, revealHash } from './lib/inPageLink';
-  import { attachSideIndex } from './lib/sideIndex';
+  import { attachSideIndex, type ContentsZoomAnchor, type SideIndexController } from './lib/sideIndex';
   import { focusFirstMenuItem, onMenuKeydown } from './lib/menuKeys';
+  import {
+    applyWheelZoom,
+    axisCanScroll,
+    correctScrollByVisual,
+    pageFraction,
+    pageFractionVisualDelta,
+    paneCentre,
+    sameZoomSession,
+    zoomAfterOpen,
+    zoomAnchorSettled,
+    zoomFromDrag,
+    zoomFromKey,
+    zoomKeyCommand,
+    zoomReadout,
+    clampDocZoom,
+    ZOOM_ANCHOR_ITERS,
+    type ZoomSessionPositions,
+    type ZoomSessionSnapshot,
+  } from './lib/docZoom';
 
   let roots = $state<Root[]>([]);
   let projects = $state<Project[]>([]);
@@ -44,86 +63,437 @@
   let error = $state<string | null>(null);
   let version = $state('');
   let serverOk = $state(true);
-  const ZOOM_MIN = 0.5;
-  const ZOOM_MAX = 2;
-  let uiZoom = $state(1);
-
-  function clampZoom(value: number): number {
-    return Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, value));
-  }
-
-  function setUiZoom(value: number) {
-    uiZoom = clampZoom(value);
-    try {
-      localStorage.setItem('lhr-ui-zoom', String(uiZoom));
-    } catch {
-      /* ignore */
-    }
-  }
-
-  function zoomFromPointerScrub(startZoom: number, dx: number, dy: number): number {
-    return clampZoom(startZoom * Math.exp((dx - dy) * 0.008));
-  }
-
-  function zoomFromWheelDelta(oldZoom: number, deltaY: number, deltaMode = 0): number {
-    let dy = deltaY;
-    if (deltaMode === 1) dy *= 16;
-    if (deltaMode === 2) dy *= 800;
-    return clampZoom(oldZoom * Math.exp(-dy * 0.0015));
-  }
+  /** Scale of the open document only. Not saved. 1 is 100%. */
+  let docZoom = $state(1);
+  /** Fraction of a percent dropped by the integer snap, so trackpad ticks add up. */
+  let wheelRemainder = 0;
 
   const zoomScrub = {
     pointerId: -1,
-    startX: 0,
     startY: 0,
     startZoom: 1,
     dragging: false,
   };
 
+  function setDocZoom(value: number) {
+    docZoom = clampDocZoom(value);
+    if (selected && isPdfHit(selected)) return;
+    applyHtmlZoom();
+  }
+
+  /**
+   * One zoom gesture. Anchors stay until the document changes or something
+   * scrolls by more than a pixel, so a clamped step and tiny drag steps
+   * still land back on the same content point.
+   */
+  type ZoomSession = {
+    snapshot: ZoomSessionSnapshot;
+    html: HtmlZoomAnchor | null;
+    contents: ContentsZoomAnchor | null;
+    pdf: PdfZoomAnchor | null;
+  };
+
+  let zoomSession: ZoomSession | null = null;
+
+  type HtmlAnchorBox = { left: number; top: number; width: number; height: number };
+
+  /** One character when `character` is set, otherwise the element box. Fractions are of that box. */
+  type HtmlZoomAnchor = {
+    node: Node;
+    offset: number;
+    character: boolean;
+    fx: number;
+    fy: number;
+    targetX: number;
+    targetY: number;
+  };
+
+  /**
+   * Zoom the HTML document about the centre of the iframe's visible area.
+   * The anchor is a fraction of a one-character box (or the element box).
+   * getBoundingClientRect is visual pixels. scrollTop is not assumed: a probe
+   * measures visual pixels per scroll unit. The contents hold runs in the
+   * same turn and redraws the blue line once, after both corrections.
+   */
+  function applyHtmlZoom() {
+    const doc = iframeDoc();
+    const root = doc?.documentElement;
+    if (!doc || !root || !selected || isPdfHit(selected)) return;
+    const now = htmlZoomSnapshot();
+    const reuse = sameZoomSession(zoomSession?.snapshot, now) ? zoomSession : null;
+    const contentsReuse = reuse?.contents?.link.isConnected ? reuse.contents : null;
+    const heldHtmlAnchor = reuse?.html ?? null;
+    const hold = sideIndexCtl?.beginZoom(contentsReuse) ?? null;
+    let anchor: HtmlZoomAnchor | null = null;
+    try {
+      anchor = htmlAnchorLive(doc, heldHtmlAnchor)
+        ? heldHtmlAnchor
+        : captureHtmlAnchor(doc, sideIndexCtl?.contentsElement() ?? null);
+      root.style.setProperty('zoom', String(docZoom));
+      if (anchor) settleHtmlAnchor(doc, anchor);
+    } finally {
+      const ended = sideIndexCtl?.endZoom(hold) ?? { anchor: null, scrollTop: null };
+      commitHtmlZoomSession(anchor, ended.anchor);
+    }
+  }
+
+  /** Visible centre, excluding scrollbars. clientWidth/clientHeight are visual pixels. */
+  function iframePaneCentre(doc: Document): { x: number; y: number } | null {
+    const view = doc.defaultView;
+    if (!view) return null;
+    const root = doc.documentElement;
+    const width = root.clientWidth > 0 ? root.clientWidth : view.innerWidth;
+    const height = root.clientHeight > 0 ? root.clientHeight : view.innerHeight;
+    if (width <= 0 || height <= 0) return null;
+    return paneCentre(width, height);
+  }
+
+  function inIframeView(view: Window, x: number, y: number): boolean {
+    return Number.isFinite(x) && Number.isFinite(y) && x >= 0 && y >= 0 && x < view.innerWidth && y < view.innerHeight;
+  }
+
+  function elementOfNode(node: Node | null): Element | null {
+    if (!node) return null;
+    return node.nodeType === Node.ELEMENT_NODE ? (node as Element) : node.parentElement;
+  }
+
+  function blockedZoomAnchor(el: Element | null, doc: Document, index: HTMLElement | null): boolean {
+    if (!el) return true;
+    if (index?.contains(el)) return true;
+    if (el.closest('[data-lhr-index-ui]')) return true;
+    const view = doc.defaultView;
+    if (!view) return true;
+    let node: Element | null = el;
+    while (node && node !== doc.documentElement) {
+      const pos = view.getComputedStyle(node).position;
+      if (pos === 'fixed' || pos === 'sticky') return true;
+      node = node.parentElement;
+    }
+    return false;
+  }
+
+  function caretRangeAt(doc: Document, x: number, y: number): Range | null {
+    try {
+      const range = doc.caretRangeFromPoint(x, y);
+      if (range) return range;
+    } catch {
+      /* fall through to caretPositionFromPoint */
+    }
+    try {
+      const pos = doc.caretPositionFromPoint(x, y);
+      if (!pos) return null;
+      const range = doc.createRange();
+      range.setStart(pos.offsetNode, pos.offset);
+      range.collapse(true);
+      return range;
+    } catch {
+      return null;
+    }
+  }
+
+  function usableBox(rect: { left: number; top: number; width: number; height: number } | null): HtmlAnchorBox | null {
+    if (!rect) return null;
+    if (!Number.isFinite(rect.left) || !Number.isFinite(rect.top)) return null;
+    if (!(rect.width > 0) && !(rect.height > 0)) return null;
+    return { left: rect.left, top: rect.top, width: rect.width, height: rect.height };
+  }
+
+  /** One character at `offset`. A zero width cannot correct horizontal scroll. */
+  function characterBox(doc: Document, node: Node, offset: number): HtmlAnchorBox | null {
+    if (node.nodeType !== Node.TEXT_NODE || !node.isConnected) return null;
+    const text = node.textContent ?? '';
+    const at = Math.max(0, Math.min(offset, text.length));
+    const range = doc.createRange();
+    try {
+      if (at < text.length) {
+        range.setStart(node, at);
+        range.setEnd(node, at + 1);
+      } else if (at > 0) {
+        range.setStart(node, at - 1);
+        range.setEnd(node, at);
+      } else {
+        return null;
+      }
+    } catch {
+      return null;
+    }
+    const box = usableBox(range.getBoundingClientRect());
+    if (!box || !(box.width > 0)) return null;
+    return box;
+  }
+
+  function readHtmlAnchorBox(doc: Document, anchor: HtmlZoomAnchor): HtmlAnchorBox | null {
+    if (!anchor.node.isConnected || anchor.node.ownerDocument !== doc) return null;
+    if (anchor.character) return characterBox(doc, anchor.node, anchor.offset);
+    return usableBox(elementOfNode(anchor.node)?.getBoundingClientRect() ?? null);
+  }
+
+  function htmlAnchorLive(doc: Document, anchor: HtmlZoomAnchor | null | undefined): anchor is HtmlZoomAnchor {
+    return Boolean(anchor && anchor.node.isConnected && anchor.node.ownerDocument === doc);
+  }
+
+  /**
+   * Node under a hit-test point. Fractions are taken later against the pane
+   * centre, which may sit outside this box when the centre is over the contents.
+   */
+  function pickHtmlNode(
+    doc: Document,
+    x: number,
+    y: number,
+    index: HTMLElement | null,
+  ): { node: Node; offset: number; character: boolean } | null {
+    const view = doc.defaultView;
+    if (!view || !inIframeView(view, x, y)) return null;
+    const range = caretRangeAt(doc, x, y);
+    if (range && range.startContainer.nodeType === Node.TEXT_NODE) {
+      const el = elementOfNode(range.startContainer);
+      if (!blockedZoomAnchor(el, doc, index) && characterBox(doc, range.startContainer, range.startOffset)) {
+        return { node: range.startContainer, offset: range.startOffset, character: true };
+      }
+    }
+    const hit = doc.elementFromPoint(x, y);
+    if (hit && hit !== doc.documentElement && hit !== doc.body && !blockedZoomAnchor(hit, doc, index)) {
+      if (usableBox(hit.getBoundingClientRect())) return { node: hit, offset: 0, character: false };
+    }
+    return null;
+  }
+
+  function anchorFromPick(
+    doc: Document,
+    picked: { node: Node; offset: number; character: boolean },
+    centre: { x: number; y: number },
+  ): HtmlZoomAnchor | null {
+    const draft: HtmlZoomAnchor = { ...picked, fx: 0, fy: 0, targetX: centre.x, targetY: centre.y };
+    const box = readHtmlAnchorBox(doc, draft);
+    if (!box) return null;
+    // Fraction of the box, not the corner. A full-width block's left edge
+    // stays at -scrollLeft, so a corner error never corrects X.
+    return {
+      ...draft,
+      fx: pageFraction(centre.x, box.left, box.width),
+      fy: pageFraction(centre.y, box.top, box.height),
+    };
+  }
+
+  function captureHtmlAnchor(doc: Document, index: HTMLElement | null): HtmlZoomAnchor | null {
+    const view = doc.defaultView;
+    const centre = iframePaneCentre(doc);
+    if (!view || !centre) return null;
+    let picked = pickHtmlNode(doc, centre.x, centre.y, index);
+    if (!picked && index) {
+      const pane = index.getBoundingClientRect();
+      picked = pickHtmlNode(doc, pane.right + 12, centre.y, index);
+    }
+    if (!picked && doc.body && !blockedZoomAnchor(doc.body, doc, index)) {
+      picked = { node: doc.body, offset: 0, character: false };
+    }
+    if (!picked) return null;
+    return anchorFromPick(doc, picked, centre);
+  }
+
+  function settleHtmlAnchor(doc: Document, anchor: HtmlZoomAnchor) {
+    const scrolling = (doc.scrollingElement ?? doc.documentElement) as HTMLElement;
+    for (let i = 0; i < ZOOM_ANCHOR_ITERS; i++) {
+      const box = readHtmlAnchorBox(doc, anchor);
+      if (!box) return;
+      const errorX = pageFractionVisualDelta(anchor.fx, box.left, box.width, anchor.targetX);
+      const errorY = pageFractionVisualDelta(anchor.fy, box.top, box.height, anchor.targetY);
+      const needX = axisCanScroll(scrolling.scrollLeft, scrolling.scrollWidth, scrolling.clientWidth) && !zoomAnchorSettled(errorX);
+      const needY = axisCanScroll(scrolling.scrollTop, scrolling.scrollHeight, scrolling.clientHeight) && !zoomAnchorSettled(errorY);
+      if (!needX && !needY) return;
+      let moved = false;
+      if (needY) {
+        moved =
+          correctScrollByVisual(
+            errorY,
+            () => scrolling.scrollTop,
+            (value) => {
+              scrolling.scrollTop = value;
+            },
+            () => {
+              const next = readHtmlAnchorBox(doc, anchor);
+              return next ? next.top + anchor.fy * next.height : null;
+            },
+          ) || moved;
+      }
+      if (needX) {
+        const again = readHtmlAnchorBox(doc, anchor);
+        const errorXNow = again ? pageFractionVisualDelta(anchor.fx, again.left, again.width, anchor.targetX) : 0;
+        if (
+          again &&
+          axisCanScroll(scrolling.scrollLeft, scrolling.scrollWidth, scrolling.clientWidth) &&
+          !zoomAnchorSettled(errorXNow)
+        ) {
+          moved =
+            correctScrollByVisual(
+              errorXNow,
+              () => scrolling.scrollLeft,
+              (value) => {
+                scrolling.scrollLeft = value;
+              },
+              () => {
+                const next = readHtmlAnchorBox(doc, anchor);
+                return next ? next.left + anchor.fx * next.width : null;
+              },
+            ) || moved;
+        }
+      }
+      if (!moved) return;
+    }
+  }
+
+  function documentZoomId(): string {
+    return selected ? docKey(selected) : '';
+  }
+
+  function readZoomScroll(pdf: { top: number; left: number } | null): ZoomSessionPositions {
+    if (selected && isPdfHit(selected)) {
+      return {
+        documentTop: null,
+        documentLeft: null,
+        contentsTop: null,
+        pdfTop: pdf ? pdf.top : null,
+        pdfLeft: pdf ? pdf.left : null,
+      };
+    }
+    const doc = iframeDoc();
+    const scrolling = (doc?.scrollingElement ?? doc?.documentElement) as HTMLElement | null;
+    if (!doc || !scrolling) {
+      return { documentTop: null, documentLeft: null, contentsTop: null, pdfTop: null, pdfLeft: null };
+    }
+    return {
+      documentTop: scrolling.scrollTop,
+      documentLeft: scrolling.scrollLeft,
+      contentsTop: sideIndexCtl?.contentsScrollTop() ?? null,
+      pdfTop: null,
+      pdfLeft: null,
+    };
+  }
+
+  function htmlZoomSnapshot(): ZoomSessionSnapshot {
+    return { id: documentZoomId(), scroll: readZoomScroll(null) };
+  }
+
+  function commitHtmlZoomSession(html: HtmlZoomAnchor | null, contents: ContentsZoomAnchor | null) {
+    const id = documentZoomId();
+    if (!id || !selected || isPdfHit(selected)) return;
+    zoomSession = { snapshot: { id, scroll: readZoomScroll(null) }, html, contents, pdf: null };
+  }
+
+  function reusePdfZoom(top: number, left: number): PdfZoomAnchor | null {
+    const id = documentZoomId();
+    const pdf = zoomSession?.pdf;
+    if (!id || !pdf) return null;
+    const now: ZoomSessionSnapshot = { id, scroll: readZoomScroll({ top, left }) };
+    if (!sameZoomSession(zoomSession?.snapshot, now)) return null;
+    return pdf;
+  }
+
+  function commitPdfZoom(anchor: PdfZoomAnchor | null, top: number, left: number) {
+    const id = documentZoomId();
+    if (!anchor || !id) {
+      zoomSession = null;
+      return;
+    }
+    zoomSession = {
+      snapshot: { id, scroll: readZoomScroll({ top, left }) },
+      html: null,
+      contents: null,
+      pdf: anchor,
+    };
+  }
+
+  /** List, tree, or search — including the document that is already open. */
+  function onUserOpenDocument() {
+    wheelRemainder = 0;
+    zoomSession = null;
+    setDocZoom(zoomAfterOpen('user', docZoom));
+  }
+
+  /** Same document loaded again (iframe refresh). Does not reset zoom. Drops the zoom anchors. */
+  function onDocumentContentReload() {
+    zoomSession = null;
+    setDocZoom(zoomAfterOpen('reload', docZoom));
+  }
+
+  function onDocumentWheel(event: WheelEvent) {
+    if (!event.ctrlKey && !event.metaKey) return;
+    event.preventDefault();
+    const step = applyWheelZoom(docZoom, event.deltaY, event.deltaMode, wheelRemainder);
+    wheelRemainder = step.remainder;
+    if (step.zoom === docZoom) return;
+    setDocZoom(step.zoom);
+  }
+
+  /** Ctrl/Meta+wheel outside the document must not zoom the shell or the browser. */
+  function onBlockedZoomWheel(event: WheelEvent) {
+    if (!event.ctrlKey && !event.metaKey) return;
+    event.preventDefault();
+  }
+
+  function onZoomKey(event: KeyboardEvent): boolean {
+    const command = zoomKeyCommand(event);
+    if (!command) return false;
+    event.preventDefault();
+    wheelRemainder = 0;
+    setDocZoom(zoomFromKey(docZoom, command));
+    return true;
+  }
+
+  function onPdfScale(scale: number) {
+    const next = clampDocZoom(scale);
+    if (next === docZoom) return;
+    docZoom = next;
+  }
+
   function endZoomScrub() {
     zoomScrub.pointerId = -1;
     zoomScrub.dragging = false;
     document.body.classList.remove('lhr-zoom-scrubbing');
-    window.removeEventListener('pointermove', onZoomScrubMove, true);
-    window.removeEventListener('pointerup', onZoomScrubUp, true);
-    window.removeEventListener('pointercancel', onZoomScrubUp, true);
   }
 
   function onZoomReadoutPointerDown(e: PointerEvent) {
     if (e.button !== 0) return;
+    const el = e.currentTarget;
+    if (!(el instanceof HTMLElement)) return;
     e.preventDefault();
     e.stopPropagation();
     zoomScrub.pointerId = e.pointerId;
-    zoomScrub.startX = e.clientX;
     zoomScrub.startY = e.clientY;
-    zoomScrub.startZoom = uiZoom;
+    zoomScrub.startZoom = docZoom;
     zoomScrub.dragging = false;
-    window.addEventListener('pointermove', onZoomScrubMove, true);
-    window.addEventListener('pointerup', onZoomScrubUp, true);
-    window.addEventListener('pointercancel', onZoomScrubUp, true);
+    try {
+      el.setPointerCapture(e.pointerId);
+    } catch {
+      /* the pointer can already be gone */
+    }
   }
 
-  function onZoomScrubMove(e: PointerEvent) {
+  function onZoomReadoutPointerMove(e: PointerEvent) {
     if (e.pointerId !== zoomScrub.pointerId) return;
-    const dx = e.clientX - zoomScrub.startX;
-    const dy = e.clientY - zoomScrub.startY;
-    if (!zoomScrub.dragging && Math.abs(dx) < 3 && Math.abs(dy) < 3) return;
-    zoomScrub.dragging = true;
-    document.body.classList.add('lhr-zoom-scrubbing');
+    const next = zoomFromDrag(zoomScrub.startZoom, e.clientY - zoomScrub.startY);
+    if (next === null) return;
+    if (!zoomScrub.dragging) {
+      zoomScrub.dragging = true;
+      document.body.classList.add('lhr-zoom-scrubbing');
+    }
     e.preventDefault();
-    setUiZoom(zoomFromPointerScrub(zoomScrub.startZoom, dx, dy));
+    wheelRemainder = 0;
+    setDocZoom(next);
   }
 
-  function onZoomScrubUp(e: PointerEvent) {
-    if (e.pointerId !== zoomScrub.pointerId) return;
+  function onZoomReadoutPointerEnd(e: PointerEvent) {
+    if (zoomScrub.pointerId === -1 || e.pointerId !== zoomScrub.pointerId) return;
     endZoomScrub();
   }
 
-  function onZoomWheel(e: WheelEvent) {
-    if (!e.ctrlKey && !e.metaKey) return;
+  function onZoomReadoutDblClick(e: MouseEvent) {
     e.preventDefault();
-    setUiZoom(zoomFromWheelDelta(uiZoom, e.deltaY, e.deltaMode));
+    e.stopPropagation();
+    wheelRemainder = 0;
+    setDocZoom(zoomFromKey(docZoom, 'reset'));
   }
+
   let inWebview = $state(false);
 
   let menuOpen = $state(false);
@@ -147,6 +517,7 @@
   let iframeEl = $state<HTMLIFrameElement | null>(null);
   let indexLineEl = $state<HTMLDivElement | null>(null);
   let syncIndex = $state<(() => void) | null>(null);
+  let sideIndexCtl: SideIndexController | null = null;
   let showSyncContents = $state(false);
   let pdfRootEl = $state<HTMLElement | null>(null);
   let heldHtml = $state<DocumentHit | null>(null);
@@ -699,7 +1070,14 @@
 
   async function openDoc(doc: DocumentHit) {
     const key = docKey(doc);
-    if (loadedKey === key || openingKey === key) return;
+    const same =
+      Boolean(selected) && docKey(selected) === key && (loadedKey === key || openingKey === key);
+    // Clicking the open file again still counts as a user open: zoom returns to 100%.
+    // A refresh of that file (onIframeLoad) uses zoomAfterOpen('reload') and keeps it.
+    if (same) {
+      onUserOpenDocument();
+      return;
+    }
     openingKey = key;
     pageSummary = '';
     syncIndex = null;
@@ -717,6 +1095,7 @@
     pageMarks = [];
     pageIndex = 0;
     listIndex = 0;
+    onUserOpenDocument();
     try {
       await api.patchSettings({ last_document: { root_id: doc.root_id, rel: doc.rel } });
     } catch {
@@ -1154,10 +1533,20 @@
     }
     iframeCopyCleanup?.();
     iframeCopyCleanup = null;
+    // New document content, not a user open. A click in the list already reset zoom.
+    if (!isPdfHit(selected)) onDocumentContentReload();
     scheduleDocFind(Boolean(listQuery.trim()), 'both');
     const doc = iframeDoc();
     const frame = iframeEl;
     if (!doc || !frame) return;
+    const onFrameWheel = (event: WheelEvent) => {
+      onDocumentWheel(event);
+    };
+    const onFrameKey = (event: KeyboardEvent) => {
+      onZoomKey(event);
+    };
+    doc.addEventListener('wheel', onFrameWheel, { capture: true, passive: false });
+    doc.addEventListener('keydown', onFrameKey, true);
     const handler = (event: MouseEvent) => {
       const text =
         selectedTextIn(doc.body ?? doc) || wordAtPoint(doc, event.clientX, event.clientY);
@@ -1196,7 +1585,7 @@
       revealHash(doc, hash);
     };
     doc.addEventListener('click', onLink, true);
-    const detachIndex = attachSideIndex(
+    const indexCtl = attachSideIndex(
       doc,
       frame.dataset.pageUrl || '',
       (sync) => {
@@ -1216,10 +1605,14 @@
         el.style.width = `${box.width}px`;
       },
     );
+    sideIndexCtl = indexCtl;
     iframeCopyCleanup = () => {
+      doc.removeEventListener('wheel', onFrameWheel, { capture: true });
+      doc.removeEventListener('keydown', onFrameKey, true);
       doc.removeEventListener('contextmenu', handler);
       doc.removeEventListener('click', onLink, true);
-      detachIndex();
+      indexCtl.destroy();
+      if (sideIndexCtl === indexCtl) sideIndexCtl = null;
       syncIndex = null;
       if (indexLineEl) indexLineEl.style.display = 'none';
     };
@@ -1299,23 +1692,7 @@
   }
 
   function onKeydown(event: KeyboardEvent) {
-    const target = event.target as HTMLElement | null;
-    const inField = target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA');
-    if ((event.ctrlKey || event.metaKey) && (event.key === '=' || event.key === '+' || event.key === 'Add')) {
-      event.preventDefault();
-      setUiZoom(uiZoom * 1.12);
-      return;
-    }
-    if ((event.ctrlKey || event.metaKey) && (event.key === '-' || event.key === '_' || event.key === 'Subtract')) {
-      event.preventDefault();
-      setUiZoom(uiZoom / 1.12);
-      return;
-    }
-    if ((event.ctrlKey || event.metaKey) && (event.key === '0' || event.key === 'Numpad0')) {
-      event.preventDefault();
-      setUiZoom(1);
-      return;
-    }
+    if (onZoomKey(event)) return;
     if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'f' && selected) {
       event.preventDefault();
       pageFindInput?.focus();
@@ -1496,7 +1873,7 @@
     window.addEventListener('keydown', onKeydown);
     window.addEventListener('click', onWindowClick);
     window.addEventListener('resize', onResize);
-    window.addEventListener('wheel', onZoomWheel, { passive: false });
+    window.addEventListener('wheel', onBlockedZoomWheel, { capture: true, passive: false });
     return () => {
       iframeCopyCleanup?.();
       stopWatch();
@@ -1506,7 +1883,7 @@
       window.removeEventListener('keydown', onKeydown);
       window.removeEventListener('click', onWindowClick);
       window.removeEventListener('resize', onResize);
-      window.removeEventListener('wheel', onZoomWheel);
+      window.removeEventListener('wheel', onBlockedZoomWheel, { capture: true });
     };
   });
 </script>
@@ -1633,14 +2010,14 @@
     <!-- svelte-ignore a11y_no_static_element_interactions -->
     <span
       class="zoom-readout"
-      title="Drag to zoom. Double-click to reset to 100%"
+      title="Drag up or down to zoom the document. Double-click to reset to 100%."
       onpointerdown={onZoomReadoutPointerDown}
-      ondblclick={(e) => {
-        e.preventDefault();
-        e.stopPropagation();
-        setUiZoom(1);
-      }}
-    >zoom {(uiZoom * 100).toFixed(0)}%</span>
+      onpointermove={onZoomReadoutPointerMove}
+      onpointerup={onZoomReadoutPointerEnd}
+      onpointercancel={onZoomReadoutPointerEnd}
+      onlostpointercapture={onZoomReadoutPointerEnd}
+      ondblclick={onZoomReadoutDblClick}
+    >{zoomReadout(docZoom)}</span>
     <div class="status">
       <span>v{version || '…'}</span>
       <span
@@ -1689,7 +2066,7 @@
     class="layout"
     class:dragging
     bind:this={layoutEl}
-    style={`grid-template-columns: ${sidebarWidth}px 6px minmax(0, 1fr); zoom: ${uiZoom}; width: ${100 / uiZoom}%; height: ${100 / uiZoom}%;`}
+    style={`grid-template-columns: ${sidebarWidth}px 6px minmax(0, 1fr);`}
   >
     <section class="pane sidebar">
       <div class="pane-head">
@@ -1949,6 +2326,11 @@
             <PdfViewer
               src={viewUrl(selected.root_id, selected.rel)}
               overlay={Boolean(heldHtml)}
+              scale={docZoom}
+              onScale={onPdfScale}
+              onZoomWheel={onDocumentWheel}
+              reusePdfZoom={reusePdfZoom}
+              commitPdfZoom={commitPdfZoom}
               onReady={onPdfReady}
               onSettled={onPdfSettled}
               onPageProgress={onPdfPageProgress}

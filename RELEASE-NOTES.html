@@ -113,6 +113,48 @@
 
       <article>
         <div class="row">
+          <h2>Zoom keeps the middle of the page still</h2>
+          <span class="chip">fb7488c</span>
+          <span class="date">2026-11-18</span>
+        </div>
+        <ul>
+          <li>Every way of zooming (Ctrl+wheel, Ctrl + / - / 0, dragging the zoom %, double-clicking it) now zooms around the middle of the document pane, not the mouse pointer. The text in the middle of the pane stays where it is.</li>
+          <li>The blue line in a page's contents list stays in the same place on screen and on the same entry while you zoom. The contents list scrolls to keep it there.</li>
+          <li>PDFs zoom around the middle of the visible page area too.</li>
+          <li>Zooming in and back out without scrolling returns the document and the contents list to exactly where they were, even if the page hit its top or bottom on the way.</li>
+          <li>The middle can't stay still when the page can't scroll far enough: at the very top or bottom of a document, or when a contents list is at its end.</li>
+        </ul>
+      </article>
+
+      <article>
+        <div class="row">
+          <h2>Sync Contents works at any zoom</h2>
+          <span class="chip">23abab9</span>
+          <span class="date">2026-11-18</span>
+        </div>
+        <ul>
+          <li>Sync Contents now scrolls a page's contents list to the right link when the document is zoomed. Before, it scrolled half as far as needed at 50% and too far at 150%.</li>
+          <li>It now centres the link in the part of the contents list you can see. A contents list that is taller than the window when zoomed in no longer puts the link near the bottom.</li>
+          <li>Find highlights, Next and Prev, the contents line, contents links, and right-click word copy were checked at 50%, 100% and 150% and already lined up.</li>
+        </ul>
+      </article>
+
+      <article>
+        <div class="row">
+          <h2>Zoom only the open document</h2>
+          <span class="chip">d0642bb</span>
+          <span class="date">2026-11-18</span>
+        </div>
+        <ul>
+          <li>Zoom now changes only the document in the right pane, for HTML pages and PDFs. The title bar and the file list stay the same size.</li>
+          <li>Ctrl+wheel zooms only when the pointer is over the document, and keeps the spot under the pointer in place. Over the title bar or the file list it does nothing, and the WebView2 window's own page zoom is turned off.</li>
+          <li>Every way of zooming uses the same 10% step: one wheel notch, Ctrl + and Ctrl -. Ctrl 0 and double-clicking the zoom % go back to 100%. Dragging the zoom % up or down changes it by 1% per 2 pixels, even when the pointer passes over the document.</li>
+          <li>The zoom % always shows the document's real zoom. Opening a document starts it at 100%, and PDFs open at actual size.</li>
+        </ul>
+      </article>
+
+      <article>
+        <div class="row">
           <h2>No more black WebView2 window</h2>
           <span class="chip">0fe61b7</span>
           <span class="date">2026-11-18</span>
