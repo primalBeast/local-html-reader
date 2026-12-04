@@ -29,3 +29,4 @@ htmlcov/
 .tools/
 install.log
 webview.log
+local-html-reader-*.zip

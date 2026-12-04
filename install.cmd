@@ -16,7 +16,7 @@ call :say " Local HTML Reader - Windows install"
 call :say "============================================"
 call :say ""
 call :say "This installs uv (if needed) and the app."
-call :say "Git is assumed already installed because you cloned the repo."
+call :say "Git is not required to install from a ZIP or a folder copy."
 call :say "Node.js is not required to run the app."
 call :say "A copy of everything shown here is saved to install.log."
 call :say ""
@@ -47,13 +47,14 @@ if not defined UV_EXE (
 call :say "[OK]   uv found: %UV_EXE%"
 call :say ""
 
-if not exist "pyproject.toml" (
-  call :say "[FAIL] pyproject.toml missing. Run this from the cloned repo folder."
-  set "FAILED=1"
-  goto :summary
-)
-if not exist "lhr\cli.py" (
-  call :say "[FAIL] lhr\cli.py missing. The clone looks incomplete. Run: git pull"
+set "MISSING="
+if not exist "README.md" set MISSING=%MISSING% README.md
+if not exist "pyproject.toml" set MISSING=%MISSING% pyproject.toml
+if not exist "uv.lock" set MISSING=%MISSING% uv.lock
+if not exist "lhr\." set MISSING=%MISSING% lhr
+if defined MISSING (
+  call :say "[FAIL] Missing:%MISSING%"
+  call :say "This copy is incomplete. Download a fresh ZIP from GitHub."
   set "FAILED=1"
   goto :summary
 )
