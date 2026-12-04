@@ -25,6 +25,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "last_document": None,
     "last_project_slug": None,
     "projects_epoch": 0,
+    "bookmarks_epoch": 0,
     "backup_retention_days": 30,
     "sidebar_width": SIDEBAR_WIDTH_DEFAULT,
     "search_history": [],

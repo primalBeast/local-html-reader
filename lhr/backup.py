@@ -14,7 +14,7 @@ from lhr.settings import load_settings
 
 logger = logging.getLogger("lhr.backup")
 
-INCLUDE_FILES = ("project.json",)
+INCLUDE_FILES = ("project.json", "bookmarks.json")
 
 
 def local_today() -> str:
