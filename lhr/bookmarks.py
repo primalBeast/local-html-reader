@@ -336,6 +336,14 @@ def update_bookmark(slug: str, bookmark_id: str, body: dict[str, Any]) -> dict[s
         if "anchor" in body and body["anchor"] is not None:
             found["anchor"] = clean_anchor(body["anchor"])
             changed = True
+        if "kind" in body and body["kind"] is not None:
+            kind = str(body["kind"])
+            if kind not in KINDS:
+                raise ValueError("kind must be spot or passage")
+            found["kind"] = kind
+            changed = True
+        if found.get("kind") == "passage" and not (found.get("anchor") or {}).get("quote"):
+            raise ValueError("a passage bookmark needs the selected text")
         if changed:
             found["updated_at"] = _now()
             _save_unlocked(slug, store)

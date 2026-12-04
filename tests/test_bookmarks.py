@@ -353,3 +353,18 @@ def test_delete_project_removes_bookmarks(env):
     assert path.exists()
     projects.delete_project(slug)
     assert not path.exists()
+
+
+def test_confirm_reanchors_and_can_turn_passage_into_spot(env):
+    c, slug = env["client"], env["slug"]
+    bm = c.post(f"/api/projects/{slug}/bookmarks", json=_bm_body(env, status="approximate")).json()
+    assert bm["status"] == "approximate"
+    r = c.patch(
+        f"/api/projects/{slug}/bookmarks/{bm['id']}",
+        json={"kind": "spot", "status": "exact", "anchor": {"fraction": 0.7, "heading_text": "A"}},
+    )
+    assert r.status_code == 200
+    assert (r.json()["kind"], r.json()["status"], r.json()["anchor"]["fraction"]) == ("spot", "exact", 0.7)
+    bad = c.patch(f"/api/projects/{slug}/bookmarks/{bm['id']}", json={"kind": "passage"})
+    assert bad.status_code == 400
+    assert c.get(f"/api/projects/{slug}/bookmarks").json()["bookmarks"][0]["kind"] == "spot"
