@@ -113,6 +113,22 @@
 
       <article>
         <div class="row">
+          <h2>Bookmarks and Continue reading</h2>
+          <span class="chip">61d4d87</span>
+          <span class="date">2026-12-04</span>
+        </div>
+        <ul>
+          <li>Each project now has bookmarks. Press Ctrl+D, click Bookmark above the document, right-click and choose “Bookmark this”, or select text and click the “Bookmark this” button. Give it a label, a note and tags (plain tags, no folders).</li>
+          <li>Selected text becomes a passage bookmark. It stays highlighted every time the document is open, at any zoom, and after the page redraws itself.</li>
+          <li>If the document changes, the bookmark finds its place again by its text, then its heading, then where it was on the page (or its PDF page). If it can't find the exact text it shows <em>Approximate</em> or <em>Changed</em> with no highlight, until you open it and press Confirm. Bookmarks for deleted documents show <em>Missing</em> and are never removed on their own.</li>
+          <li>The left pane has a Bookmarks tab: Continue reading (the last 10 documents you didn't finish), bookmarks grouped by document, and tag chips to filter them.</li>
+          <li>The app remembers where you were in each document, 2 seconds after you stop scrolling and whenever you switch documents or close the window, and opens it there next time. It keeps the last 500 documents.</li>
+          <li>Bookmarks are saved in <code>bookmarks.json</code> in the project's data folder and are included in daily backups. Reading never changes <code>project.json</code>.</li>
+        </ul>
+      </article>
+
+      <article>
+        <div class="row">
           <h2>Zoom keeps the middle of the page still</h2>
           <span class="chip">fb7488c</span>
           <span class="date">2026-11-18</span>
