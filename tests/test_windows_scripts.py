@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
-CMD_FILES = ["install.cmd", "start.cmd", "start-webview.cmd", "scripts/find-uv.cmd"]
+CMD_FILES = ["install.cmd", "start.cmd", "start-webview.cmd", "scripts/find-uv.cmd", "scripts/make-release-zip.cmd"]
 
 
 def _text(name: str) -> str:
@@ -147,3 +147,93 @@ def test_find_uv_never_rebuilds_path_from_registry():
     assert not re.search(r'(?i)set "PATH=[^"]*(USER_PATH|%%B)', code)
     assert not re.search(r'(?i)call set "(LHR_USER_PATH|PATH)=', code)
     assert 'call :try_dir "%%~D"' in code  # each saved folder is checked on its own
+
+INCOMPLETE_COPY_MESSAGE = "This copy is incomplete. Download a fresh ZIP from GitHub."
+REQUIRED_REPO_FILES = ("README.md", "pyproject.toml", "uv.lock", "lhr")
+
+
+def test_install_checks_required_repo_files_before_uv_sync():
+    text = _text("install.cmd")
+    check_end = text.index("[OK]   repo files present")
+    sync_at = text.index('"%UV_EXE%" sync --native-tls')
+    assert check_end < sync_at
+    check = text[:check_end]
+    assert 'if not exist "README.md"' in check
+    assert 'if not exist "pyproject.toml"' in check
+    assert 'if not exist "uv.lock"' in check
+    assert 'if not exist "lhr\\cli.py"' in check
+    assert 'if not exist "frontend\\dist\\index.html"' in check
+    for name in REQUIRED_REPO_FILES:
+        assert f"set MISSING=%MISSING% {name}" in check
+    assert "set MISSING=%MISSING% frontend\\dist\\index.html" in check
+    assert f'call :say "{INCOMPLETE_COPY_MESSAGE}"' in check
+    missing_block = check[check.index("if defined MISSING"):]
+    assert 'set "FAILED=1"' in missing_block
+    assert "goto :summary" in missing_block
+    # The later frontend bundle check can stay as a second safety net.
+    later = text[sync_at:]
+    assert 'if not exist "frontend\\dist\\index.html"' in later
+
+
+def test_install_does_not_assume_a_git_clone():
+    text = _text("install.cmd")
+    assert "Git is assumed already installed because you cloned the repo." not in text
+    assert "Git is not required to install from a ZIP or a folder copy." in text
+
+
+def test_install_keeps_native_tls():
+    text = _text("install.cmd")
+    assert "sync --native-tls" in text
+    assert "--system-certs" not in text
+
+
+def test_make_release_zip_uses_git_archive():
+    text = _text("scripts/make-release-zip.cmd")
+    assert "git archive" in text
+    assert "--format=zip" in text
+    assert 'set "BASENAME=local-html-reader-%VERSION%-%SHORT%"' in text
+    assert "%BASENAME%.zip" in text
+    assert "This script needs Git to build a clean zip from a commit." in text
+    assert "git status --porcelain --untracked-files=no" in text
+    assert "git ls-files --others --exclude-standard" in text
+    assert "[FAIL] Tracked files have uncommitted changes." in text
+    assert "if defined DIRTY_TRACKED if not defined REV_GIVEN" in text
+    assert "exit /b 1" in text.split("if defined DIRTY_TRACKED if not defined REV_GIVEN", 1)[1]
+    assert "[WARN] The working tree has untracked files." in text
+    assert "pass that revision as an argument" in text
+    code = "\n".join(_code_lines("scripts/make-release-zip.cmd"))
+    assert "git archive" in code
+
+
+def test_git_archive_includes_required_repo_files(tmp_path):
+    import subprocess
+    import zipfile
+
+    out = tmp_path / "release.zip"
+    subprocess.run(
+        ["git", "archive", "--format=zip", "-o", str(out), "HEAD"],
+        cwd=ROOT,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    assert out.is_file() and out.stat().st_size > 0
+    with zipfile.ZipFile(out) as zf:
+        names = set(zf.namelist())
+    assert "README.md" in names
+    assert "pyproject.toml" in names
+    assert "uv.lock" in names
+    assert "frontend/dist/index.html" in names or any(
+        name.endswith("frontend/dist/index.html") for name in names
+    )
+    assert any(name == "lhr/" or name.startswith("lhr/") for name in names)
+    assert not any(name.startswith(".venv/") or name.startswith("node_modules/") for name in names)
+
+
+def test_pyproject_has_one_version_line():
+    lines = [
+        line
+        for line in (ROOT / "pyproject.toml").read_text().splitlines()
+        if line.startswith("version = ")
+    ]
+    assert lines == ['version = "0.1.0"']

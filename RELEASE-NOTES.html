@@ -113,6 +113,19 @@
 
       <article>
         <div class="row">
+          <h2>Stop a broken folder copy at the file check</h2>
+          <span class="chip">45a42e1</span>
+          <span class="date">2026-12-03</span>
+        </div>
+        <ul>
+          <li>If README.md, pyproject.toml, uv.lock, the lhr folder, or <code>frontend\dist\index.html</code> is missing, install.cmd now stops before <code>uv sync</code> and says <code>This copy is incomplete. Download a fresh ZIP from GitHub.</code> It no longer fails later with a Python error about a missing README.md.</li>
+          <li>The installer no longer assumes you cloned the repo with Git. Git is not required to install from a ZIP or a folder copy.</li>
+          <li>Run <code>scripts\make-release-zip.cmd</code> to build a clean zip from a git commit, so a hand-made copy cannot leave files out or include a leftover <code>.venv</code>. If tracked files have uncommitted changes, the script stops unless you pass a revision. Untracked files only produce a warning.</li>
+        </ul>
+      </article>
+
+      <article>
+        <div class="row">
           <h2>Zoom keeps the middle of the page still</h2>
           <span class="chip">fb7488c</span>
           <span class="date">2026-11-18</span>
