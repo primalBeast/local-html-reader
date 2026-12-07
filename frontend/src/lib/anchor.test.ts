@@ -5,6 +5,7 @@ import {
   emptyAnchor,
   findQuote,
   handleBookmarkShortcut,
+  anchorAfterExactRefind,
   nextStoredStatus,
   pdfPageAt,
   scrollMetrics,
@@ -103,6 +104,21 @@ describe('stored status and highlights', () => {
     expect(nextStoredStatus('approximate', 'exact')).toBe('approximate');
     expect(nextStoredStatus('changed', 'exact')).toBe('changed');
     expect(nextStoredStatus('exact', 'missing')).toBe('exact');
+  });
+
+  it('an exact quote re-find stores the new mtime and size and leaves changed as the last resort', () => {
+    const anchor = { ...emptyAnchor(), quote: 'needle', doc_mtime: 10, doc_size: 100, heading_id: 'h', heading_text: 'H', fraction: 0.4 };
+    const found = decideResolution(facts({ quoteFound: true, docChanged: true, anchor }));
+    expect(found).toEqual({ method: 'quote', status: 'exact' });
+    const next = anchorAfterExactRefind(anchor, found, 50, 120);
+    expect(next).toMatchObject({ doc_mtime: 50, doc_size: 120, quote: 'needle' });
+    expect(nextStoredStatus('exact', found.status)).toBe('exact');
+    expect(anchorAfterExactRefind(next!, found, 50, 120)).toBeNull();
+    // The file matches the last exact find, so a miss is not "changed".
+    expect(decideResolution(facts({ docChanged: false, headingIdFound: true, anchor: next! })).status).toBe('approximate');
+    // Only a newer file, with nothing but the fraction left, is "changed".
+    expect(decideResolution(facts({ docChanged: true, anchor: next! }))).toEqual({ method: 'fraction', status: 'changed' });
+    expect(anchorAfterExactRefind(anchor, { method: 'heading_id', status: 'approximate' }, 50, 120)).toBeNull();
   });
 
   it('highlights only exact passages found by quote', () => {

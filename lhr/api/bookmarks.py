@@ -41,6 +41,8 @@ def _call(fn, *args):
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except bookmarks.StoreReadOnly as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from None
     except TimeoutError:
         raise HTTPException(status_code=503, detail="Bookmarks are busy. Try again.") from None
     except OSError as exc:
@@ -58,6 +60,12 @@ def list_bookmarks(slug: str) -> dict[str, Any]:
 async def create_bookmark(slug: str, request: Request) -> dict[str, Any]:
     body = await _body(request)
     return _call(bookmarks.create_bookmark, _slug(slug), body)
+
+
+@router.patch("/{slug}/bookmarks/view")
+async def patch_view(slug: str, request: Request) -> dict[str, Any]:
+    body = await _body(request)
+    return _call(bookmarks.set_view, _slug(slug), body)
 
 
 @router.patch("/{slug}/bookmarks/{bookmark_id}")

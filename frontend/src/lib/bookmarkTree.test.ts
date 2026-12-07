@@ -6,6 +6,8 @@ import {
   groupBookmarks,
   groupBookmarksByTag,
   loadBookmarkTreePrefs,
+  migrateBookmarkView,
+  normalizeBookmarkView,
   saveBookmarkTreePrefs,
   type Bookmark,
   type BookmarkTreeStorage,
@@ -114,6 +116,26 @@ describe('tree view setting', () => {
     expect(loadBookmarkTreePrefs(st, 'p1')).toEqual({ enabled: true, openFolders: ['tag:a'] });
     expect(loadBookmarkTreePrefs(st, 'p2')).toEqual({ enabled: false, openFolders: ['tag:b'] });
     expect(loadBookmarkTreePrefs(st, 'p3').enabled).toBe(false);
+  });
+
+  it('moves a local tree choice onto a server view that is still the default', () => {
+    const local = { enabled: true, openFolders: ['tag:todo', 'untagged'] };
+    expect(migrateBookmarkView({ tree: false, open_tags: [] }, local)).toEqual({
+      view: { tree: true, open_tags: ['tag:todo', 'untagged'] },
+      write: true,
+    });
+    expect(migrateBookmarkView({ tree: false, open_tags: ['tag:a'] }, local)).toEqual({
+      view: { tree: false, open_tags: ['tag:a'] },
+      write: false,
+    });
+    expect(migrateBookmarkView(normalizeBookmarkView(undefined), null)).toEqual({
+      view: { tree: false, open_tags: [] },
+      write: false,
+    });
+    expect(normalizeBookmarkView({ tree: true, open_tags: ['tag:a', 3, ''] })).toEqual({
+      tree: true,
+      open_tags: ['tag:a'],
+    });
   });
 
   it('shrugs off damaged or odd stored values', () => {

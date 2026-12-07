@@ -16,18 +16,19 @@
   import BookmarksPanel from './lib/BookmarksPanel.svelte';
   import BookmarkContextMenu from './lib/BookmarkContextMenu.svelte';
   import {
+    anchorAfterExactRefind,
     anchorFromRange,
     anchorFromViewport,
+    captureHtmlReading,
     clearHighlights,
     handleBookmarkShortcut,
-    htmlReadingPosition,
     nextStoredStatus,
     pdfAnchor,
     pdfReadingPosition,
     refreshHighlights,
     resolveInDocument,
     resolveInPdf,
-    restoreHtmlPosition,
+    restoreHtmlReading,
     restorePdfPosition,
     scrollToResolution,
     watchHighlights,
@@ -38,7 +39,18 @@
     type HighlightTarget,
     type ReadingPosition,
   } from './lib/anchor';
-  import { bookmarksApi, type Bookmark, type ReadingPositionRow } from './lib/bookmarksApi';
+  import {
+    BOOKMARKS_READ_ONLY_NOTICE,
+    bookmarkTreeStorageKey,
+    bookmarksApi,
+    loadBookmarkTreePrefs,
+    migrateBookmarkView,
+    normalizeBookmarkView,
+    type Bookmark,
+    type BookmarkTreePrefs,
+    type BookmarkView,
+    type ReadingPositionRow,
+  } from './lib/bookmarksApi';
   import {
     applyWheelZoom,
     axisCanScroll,
@@ -1105,6 +1117,12 @@
   let recentReading = $state<ReadingPositionRow[]>([]);
   let bookmarkTagFilter = $state<string[]>([]);
   let bookmarksEpoch = -1;
+  let bookmarksReadOnly = $state(false);
+  let bookmarkView = $state<BookmarkView>({ tree: false, open_tags: [] });
+  let bookmarkViewDirty = false;
+  let viewSaveGen = 0;
+  let viewSaveTimer: ReturnType<typeof setTimeout> | undefined;
+  const bookmarkViewMigrated = new Set<string>();
   let bookmarkNotice = $state<string | null>(null);
   let bookmarkNoticeTimer: ReturnType<typeof setTimeout> | undefined;
   type EditorState = {
@@ -1148,11 +1166,72 @@
     bookmarkNoticeTimer = setTimeout(() => (bookmarkNotice = null), 5000);
   }
 
+  function viewFromServer(slug: string, server: BookmarkView): BookmarkView {
+    if (bookmarkViewMigrated.has(slug)) return server;
+    bookmarkViewMigrated.add(slug);
+    let local: BookmarkTreePrefs | null = null;
+    try {
+      const st = window.localStorage;
+      const key = bookmarkTreeStorageKey(slug);
+      if (st.getItem(key) != null) {
+        local = loadBookmarkTreePrefs(st, slug);
+        st.removeItem(key);
+      }
+    } catch {
+      local = null;
+    }
+    const migrated = migrateBookmarkView(server, local);
+    if (migrated.write && !bookmarksReadOnly) {
+      bookmarkViewDirty = true;
+      const gen = ++viewSaveGen;
+      void bookmarksApi
+        .saveView(slug, migrated.view)
+        .catch(() => undefined)
+        .finally(() => {
+          if (gen === viewSaveGen) bookmarkViewDirty = false;
+        });
+    }
+    return migrated.view;
+  }
+
+  function scheduleBookmarkViewSave() {
+    const slug = currentSlug;
+    if (!slug || bookmarksReadOnly) return;
+    const gen = ++viewSaveGen;
+    bookmarkViewDirty = true;
+    clearTimeout(viewSaveTimer);
+    viewSaveTimer = setTimeout(() => {
+      const view = { tree: bookmarkView.tree, open_tags: [...bookmarkView.open_tags] };
+      void bookmarksApi
+        .saveView(slug, view)
+        .catch(() => undefined)
+        .finally(() => {
+          if (gen === viewSaveGen) bookmarkViewDirty = false;
+        });
+    }, 250);
+  }
+
+  function setBookmarkTree(on: boolean) {
+    if (bookmarksReadOnly) return;
+    bookmarkView = { ...bookmarkView, tree: on };
+    scheduleBookmarkViewSave();
+  }
+
+  function toggleBookmarkFolder(key: string) {
+    const open = bookmarkView.open_tags.includes(key)
+      ? bookmarkView.open_tags.filter((k) => k !== key)
+      : [...bookmarkView.open_tags, key];
+    bookmarkView = { ...bookmarkView, open_tags: open };
+    if (!bookmarksReadOnly) scheduleBookmarkViewSave();
+  }
+
   async function loadBookmarks() {
     const slug = currentSlug;
     if (!slug) {
       bookmarks = [];
       bookmarkTags = [];
+      bookmarksReadOnly = false;
+      bookmarkView = { tree: false, open_tags: [] };
       return;
     }
     try {
@@ -1161,6 +1240,8 @@
       bookmarks = res.bookmarks;
       bookmarkTags = res.tags;
       bookmarkTagFilter = bookmarkTagFilter.filter((t) => res.tags.includes(t));
+      bookmarksReadOnly = res.read_only === true;
+      if (!bookmarkViewDirty) bookmarkView = viewFromServer(slug, normalizeBookmarkView(res.view));
       repaintOpenHighlights();
     } catch {
       /* the panel keeps what it had */
@@ -1223,7 +1304,8 @@
       return p ? pdfReadingPosition(p.scroller, p.host) : null;
     }
     const doc = iframeDoc();
-    return doc ? htmlReadingPosition(doc) : null;
+    if (!doc) return null;
+    return captureHtmlReading(doc, docMtime(), selected.size ?? null);
   }
 
   function noteReadingScroll() {
@@ -1240,6 +1322,10 @@
     clearTimeout(readingTimer);
     const s = readingState;
     if (!s?.dirty || !s.pos) return;
+    if (bookmarksReadOnly && s.slug === currentSlug) {
+      s.dirty = false;
+      return;
+    }
     s.dirty = false;
     void bookmarksApi
       .savePosition(s.slug, s.root_id, s.rel, s.pos, closing)
@@ -1269,7 +1355,7 @@
             if (p) restorePdfPosition(p.scroller, p.host, pos);
           } else {
             const fdoc = iframeDoc();
-            if (fdoc) restoreHtmlPosition(fdoc, pos.fraction);
+            if (fdoc) restoreHtmlReading(fdoc, pos, docMtime());
           }
         }
       } catch {
@@ -1307,9 +1393,31 @@
   }
 
   /** Stored status follows what was found, but only downgrades from exact (Confirm upgrades). */
+  function syncExactAnchors(found: HighlightResult[]) {
+    const slug = currentSlug;
+    if (!slug || bookmarksReadOnly || !selected) return;
+    const mtime = docMtime();
+    const updates: { id: string; anchor: Anchor }[] = [];
+    for (const r of found) {
+      const b = bookmarks.find((x) => x.id === r.id);
+      if (!b) continue;
+      const liveSize = b.doc?.size;
+      const size = liveSize == null ? (selected.size ?? null) : liveSize;
+      const next = anchorAfterExactRefind(b.anchor, r.resolution, mtime, size);
+      if (!next) continue;
+      updates.push({ id: b.id, anchor: next });
+    }
+    if (!updates.length) return;
+    bookmarks = bookmarks.map((b) => {
+      const hit = updates.find((u) => u.id === b.id);
+      return hit ? { ...b, anchor: hit.anchor } : b;
+    });
+    for (const u of updates) void bookmarksApi.update(slug, u.id, { anchor: u.anchor }).catch(() => undefined);
+  }
+
   function syncStatuses(found: { id: string; status: BookmarkStatus }[]) {
     const slug = currentSlug;
-    if (!slug) return;
+    if (!slug || bookmarksReadOnly) return;
     for (const f of found) {
       const b = bookmarks.find((x) => x.id === f.id);
       if (!b) continue;
@@ -1333,6 +1441,7 @@
       }
       const results = repaintOpenHighlights();
       syncStatuses(results.map((r) => ({ id: r.id, status: r.resolution.status })));
+      syncExactAnchors(results);
     }, 1500);
   }
 
@@ -1392,6 +1501,10 @@
 
   /** Ctrl+D, the toolbar button, the context menu and the selection button all come here. */
   function openBookmarkEditor(fromRange: Range | null = null) {
+    if (bookmarksReadOnly) {
+      showBookmarkNotice(BOOKMARKS_READ_ONLY_NOTICE);
+      return;
+    }
     if (bookmarkEditor) return;
     const doc = selected;
     const slug = currentSlug;
@@ -1432,6 +1545,10 @@
   }
 
   function editBookmark(b: Bookmark) {
+    if (bookmarksReadOnly) {
+      showBookmarkNotice(BOOKMARKS_READ_ONLY_NOTICE);
+      return;
+    }
     if (!currentSlug) return;
     bookmarkError = null;
     bookmarkEditor = {
@@ -1476,7 +1593,10 @@
 
   async function deleteBookmark(b: { id: string; label: string }) {
     const slug = currentSlug;
-    if (!slug) return;
+    if (!slug || bookmarksReadOnly) {
+      if (bookmarksReadOnly) showBookmarkNotice(BOOKMARKS_READ_ONLY_NOTICE);
+      return;
+    }
     if (!window.confirm(`Delete the bookmark “${b.label}”?`)) return;
     try {
       await bookmarksApi.remove(slug, b.id);
@@ -1493,7 +1613,10 @@
    */
   async function confirmBookmark(b: Bookmark) {
     const slug = currentSlug;
-    if (!slug) return;
+    if (!slug || bookmarksReadOnly) {
+      if (bookmarksReadOnly) showBookmarkNotice(BOOKMARKS_READ_ONLY_NOTICE);
+      return;
+    }
     if (!selected || docKey(selected) !== docKey(b) || !isSelectedLoaded()) {
       openBookmark(b);
       showBookmarkNotice('Opened the best match. Check the place (select the passage if you like), then press Confirm again.');
@@ -1539,6 +1662,10 @@
 
   /** Floating “Bookmark this” button over a text selection in the document. */
   function updateSelectionButton(doc: Document) {
+    if (bookmarksReadOnly) {
+      selectionButton = null;
+      return;
+    }
     const frame = iframeEl;
     const range = frameSelectionRange(doc);
     if (!frame || !range) {
@@ -1567,10 +1694,15 @@
     untrack(() => {
       flushReading(false);
       bookmarkTagFilter = [];
+      clearTimeout(viewSaveTimer);
+      bookmarkViewDirty = false;
+      viewSaveGen += 1;
       if (!slug) {
         bookmarks = [];
         bookmarkTags = [];
         recentReading = [];
+        bookmarksReadOnly = false;
+        bookmarkView = { tree: false, open_tags: [] };
         return;
       }
       void loadBookmarks();
@@ -2668,18 +2800,22 @@
       {#if sideTab === 'bookmarks'}
         <div class="scroll">
           <BookmarksPanel
-            projectSlug={currentSlug}
             {bookmarks}
             tags={bookmarkTags}
             recent={recentReading}
             selectedTags={bookmarkTagFilter}
             openKey={selected ? docKey(selected) : null}
+            treeView={bookmarkView.tree}
+            openTags={bookmarkView.open_tags}
+            readOnly={bookmarksReadOnly}
             onToggleTag={toggleBookmarkTag}
             onOpenBookmark={openBookmark}
             onOpenRecent={openRecent}
             onEdit={editBookmark}
             onDelete={(b) => void deleteBookmark(b)}
             onConfirm={(b) => void confirmBookmark(b)}
+            onSetTreeView={setBookmarkTree}
+            onToggleFolder={toggleBookmarkFolder}
           />
         </div>
       {:else}
@@ -2807,7 +2943,8 @@
               <button
                 class="btn-ghost btn-small bookmark-btn"
                 type="button"
-                title="Bookmark this spot, or the selected text (Ctrl+D)"
+                disabled={bookmarksReadOnly}
+                title={bookmarksReadOnly ? BOOKMARKS_READ_ONLY_NOTICE : 'Bookmark this spot, or the selected text (Ctrl+D)'}
                 onclick={() => openBookmarkEditor()}
               >Bookmark</button>
             </div>
@@ -2956,7 +3093,7 @@
               onPageProgress={onPdfPageProgress}
               onApi={onPdfApi}
               onPdfFind={onPdfFindUpdate}
-              onBookmark={() => openBookmarkEditor()}
+              onBookmark={bookmarksReadOnly ? undefined : () => openBookmarkEditor()}
             />
           {/if}
         </div>
@@ -3074,6 +3211,7 @@
     x={docMenu.x}
     y={docMenu.y}
     canCopy={Boolean(docMenu.text || docMenu.image)}
+    canBookmark={!bookmarksReadOnly}
     onCopy={copyHtmlSelection}
     onBookmark={() => {
       const range = docMenu?.range ?? null;
@@ -3086,7 +3224,7 @@
   />
 {/if}
 
-{#if selectionButton}
+{#if selectionButton && !bookmarksReadOnly}
   <button
     class="bookmark-selection-btn"
     type="button"

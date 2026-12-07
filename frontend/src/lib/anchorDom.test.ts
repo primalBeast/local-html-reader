@@ -4,11 +4,13 @@ import {
   HIGHLIGHT_NAME,
   anchorFromRange,
   buildTextIndex,
+  captureHtmlReading,
   clearHighlights,
   handleBookmarkShortcut,
   paintHighlights,
   refreshHighlights,
   resolveInDocument,
+  restoreHtmlReading,
   watchHighlights,
   type HighlightTarget,
 } from './anchor';
@@ -157,23 +159,44 @@ describe('permanent highlights', () => {
     expect(document.querySelectorAll('[style*="position"]').length).toBe(0); // no overlay boxes to re-place
   });
 
-  it('survives a re-render: the watcher re-resolves and paints the new nodes', async () => {
-    const registry = installHighlightApi();
-    setPage();
-    const t = target('exact');
-    const repaint = () => refreshHighlights(document, [t], 5);
-    repaint();
-    const stop = watchHighlights(document, repaint, 10);
-    // The page's own script replaces the paragraph with fresh nodes.
-    const p = document.querySelectorAll('p')[1];
-    const fresh = document.createElement('p');
-    fresh.innerHTML = 'Some <i>bold words</i> and more text here. The quick brown fox again.';
-    p.replaceWith(fresh);
-    await new Promise((r) => setTimeout(r, 60));
-    stop();
-    const hl = registry.get(HIGHLIGHT_NAME)!;
-    expect(hl.ranges[0].toString()).toBe('bold words');
-    expect(fresh.contains(hl.ranges[0].startContainer)).toBe(true);
+  it('repaints at most about once a second, leading then trailing', async () => {
+    vi.useFakeTimers();
+    try {
+      const registry = installHighlightApi();
+      setPage();
+      const t = target('exact');
+      let paints = 0;
+      const repaint = () => {
+        paints += 1;
+        refreshHighlights(document, [t], 5);
+      };
+      const stop = watchHighlights(document, repaint, 1000);
+      const p = document.querySelectorAll('p')[1];
+      const fresh = document.createElement('p');
+      fresh.innerHTML = 'Some <i>bold words</i> and more text here. The quick brown fox again.';
+      p.replaceWith(fresh);
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(paints).toBe(1);
+      const hl = registry.get(HIGHLIGHT_NAME)!;
+      expect(hl.ranges[0].toString()).toBe('bold words');
+      expect(fresh.contains(hl.ranges[0].startContainer)).toBe(true);
+      for (let i = 0; i < 5; i++) {
+        fresh.append(document.createTextNode(' x'));
+        await Promise.resolve();
+        await vi.advanceTimersByTimeAsync(100);
+      }
+      expect(paints).toBe(1);
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(paints).toBe(2);
+      stop();
+      fresh.append(document.createTextNode(' y'));
+      await Promise.resolve();
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(paints).toBe(2);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('falls back to <mark> wrappers without the Highlight API, and clears cleanly', () => {
@@ -197,6 +220,50 @@ describe('permanent highlights', () => {
     expect(paintHighlights(document, [r])).toBe('marks');
     installHighlightApi();
     expect(paintHighlights(document, [selectText('Introduction')])).toBe('css');
+  });
+});
+
+describe('resume reading', () => {
+  it('lands on the same text after text is inserted above', () => {
+    document.body.innerHTML = `
+      <h1 id="intro">Introduction</h1>
+      <p>Alpha stays above the spot.</p>
+      <h2 id="spot">Reading spot</h2>
+      <p id="here">UNIQUE_VISIBLE_SENTENCE is the saved place.</p>
+      <p>Tail after the spot.</p>
+    `;
+    // jsdom has no layout: give every text node a line 20px below the previous one,
+    // with the saved sentence at the top of the viewport.
+    const rangeProto = Range.prototype as unknown as { getClientRects?: () => DOMRect[] };
+    const previous = rangeProto.getClientRects;
+    const rectFor = (node: Node): DOMRect => {
+      const texts: Node[] = [];
+      const w = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+      for (let n = w.nextNode(); n; n = w.nextNode()) texts.push(n);
+      const here = texts.findIndex((t) => t.textContent?.includes('UNIQUE_VISIBLE_SENTENCE'));
+      const top = (texts.indexOf(node) - here) * 20;
+      return { top, bottom: top + 18, left: 0, right: 10, width: 10, height: 18, x: 0, y: top, toJSON: () => ({}) } as DOMRect;
+    };
+    rangeProto.getClientRects = function (this: Range) {
+      return [rectFor(this.startContainer)];
+    };
+    try {
+      const pos = captureHtmlReading(document, 10, 40);
+      expect(pos.quote).toContain('UNIQUE_VISIBLE_SENTENCE');
+      expect(pos.heading_id).toBe('spot');
+      const extra = document.createElement('p');
+      extra.textContent = `INSERTED ABOVE ${'word '.repeat(40)}`;
+      document.body.insertBefore(extra, document.body.firstChild);
+      const idx = buildTextIndex(document.body);
+      const at = Math.min(idx.text.length - 1, Math.round((pos.fraction || 0) * idx.text.length));
+      expect(idx.text.slice(at, at + 24)).not.toContain('UNIQUE_VISIBLE_SENTENCE');
+      const res = restoreHtmlReading(document, pos, 11);
+      expect(res.method).toBe('quote');
+      expect(res.range?.toString()).toContain('UNIQUE_VISIBLE_SENTENCE');
+    } finally {
+      if (previous) rangeProto.getClientRects = previous;
+      else delete rangeProto.getClientRects;
+    }
   });
 });
 

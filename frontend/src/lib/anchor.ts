@@ -31,8 +31,10 @@ export type Anchor = {
   fraction: number;
   page: number | null;
   page_fraction: number | null;
-  /** File mtime (seconds) when the anchor was made. */
+  /** File mtime (seconds) when the anchor was made, or when the quote was last found. */
   doc_mtime: number | null;
+  /** File size in bytes at that same moment. */
+  doc_size: number | null;
 };
 
 export const CONTEXT_CHARS = 32;
@@ -53,6 +55,7 @@ export function emptyAnchor(): Anchor {
     page: null,
     page_fraction: null,
     doc_mtime: null,
+    doc_size: null,
   };
 }
 
@@ -144,6 +147,39 @@ export function nextStoredStatus(stored: BookmarkStatus, found: BookmarkStatus):
   if (found === 'missing') return stored; // the server shows missing live; keep what we had
   if (stored === 'exact') return found;
   return stored;
+}
+
+function knownMtime(n: number | null | undefined): number | null {
+  if (n == null || !Number.isFinite(n) || n <= 0) return null;
+  return n;
+}
+
+function knownSize(n: number | null | undefined): number | null {
+  if (n == null || !Number.isFinite(n) || n < 0) return null;
+  return n;
+}
+
+function sameMtime(a: number | null, b: number | null): boolean {
+  if (a == null || b == null) return a == null && b == null;
+  return Math.abs(a - b) <= 0.001;
+}
+
+/**
+ * After the quote is found again, store the file's current mtime and size.
+ * Returns null when nothing changed. Does not touch status: `changed` stays the
+ * last-resort result of a later miss, not of a successful re-find.
+ */
+export function anchorAfterExactRefind(
+  anchor: Anchor,
+  found: { method: FindMethod; status: BookmarkStatus },
+  docMtime: number | null,
+  docSize: number | null,
+): Anchor | null {
+  if (found.method !== 'quote' || found.status !== 'exact') return null;
+  const mtime = knownMtime(docMtime);
+  const size = knownSize(docSize);
+  if (sameMtime(knownMtime(anchor.doc_mtime), mtime) && knownSize(anchor.doc_size) === size) return null;
+  return { ...anchor, doc_mtime: mtime, doc_size: size };
 }
 
 /** Permanent highlight only for passage bookmarks that are exact, both stored and as found now. */
@@ -307,21 +343,118 @@ export function anchorFromRange(doc: Document, range: Range, docMtime: number | 
     page: null,
     page_fraction: null,
     doc_mtime: docMtime,
+    doc_size: null,
   };
 }
 
-/** Anchor for the current reading spot (top of the visible page). */
+const VIEWPORT_QUOTE_CHARS = 80;
+
+/** Rects of one character (or a whole text node when `end` is omitted), or null with no layout. */
+function charRects(node: Text, start: number, end: number): DOMRect[] | null {
+  const doc = node.ownerDocument;
+  if (!doc || typeof doc.createRange !== 'function') return null;
+  const r = doc.createRange();
+  try {
+    r.setStart(node, start);
+    r.setEnd(node, end);
+  } catch {
+    return null;
+  }
+  if (typeof r.getClientRects !== 'function') return null;
+  const list = Array.from(r.getClientRects()).filter((x) => x.width > 0 || x.height > 0);
+  return list.length ? list : null;
+}
+
+const VIEW_TOP = 4;
+
+/**
+ * Index into the page text of the first character whose line reaches the top of the
+ * viewport. Text nodes are in reading order, so their tops only grow: binary search.
+ * Null when the engine has no layout (tests), so the caller falls back to the fraction.
+ */
+function firstVisibleTextPos(index: TextIndex): number | null {
+  const n = index.nodes.length;
+  if (!n) return null;
+  const bottomOf = (i: number): number | null => {
+    const len = index.nodes[i].data.length;
+    const rects = len ? charRects(index.nodes[i], 0, len) : null;
+    return rects ? Math.max(...rects.map((r) => r.bottom)) : null;
+  };
+  let lo = 0;
+  let hi = n - 1;
+  let found = -1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    // A node without layout (hidden) says nothing; look at the next one that has some.
+    let probe = mid;
+    let bottom = bottomOf(probe);
+    while (bottom === null && probe < hi) bottom = bottomOf(++probe);
+    if (bottom === null) {
+      hi = mid - 1;
+      continue;
+    }
+    if (bottom > VIEW_TOP) {
+      found = probe;
+      hi = mid - 1;
+    } else {
+      lo = probe + 1;
+    }
+  }
+  if (found < 0) return null;
+  const node = index.nodes[found];
+  // Inside a long paragraph, find the first character whose bottom is on screen.
+  let from = 0;
+  let to = node.data.length;
+  while (from < to) {
+    const mid = (from + to) >> 1;
+    const rects = charRects(node, mid, mid + 1);
+    if (rects && Math.max(...rects.map((r) => r.bottom)) > VIEW_TOP) to = mid;
+    else from = mid + 1;
+  }
+  const offset = Math.min(from, Math.max(0, node.data.length - 1));
+  const pos = index.posNode.findIndex((p, i) => p === found && index.posOffset[i] >= offset);
+  return pos >= 0 ? pos : null;
+}
+
+function fractionTextPos(index: TextIndex, fraction: number): number {
+  if (!index.text.length) return 0;
+  const at = Math.round(clamp01(fraction) * index.text.length);
+  return Math.min(index.text.length - 1, Math.max(0, at));
+}
+
+function quoteFrom(index: TextIndex, start: number): { start: number; quote: string } {
+  let s = Math.max(0, Math.min(start, index.text.length));
+  while (s < index.text.length && index.text[s] === ' ') s++;
+  if (s >= index.text.length) {
+    const end = index.text.trimEnd().length;
+    const quote = index.text.slice(Math.max(0, end - VIEWPORT_QUOTE_CHARS), end).trim();
+    const qStart = quote ? index.text.lastIndexOf(quote, end) : end;
+    return { start: qStart < 0 ? Math.max(0, end - quote.length) : qStart, quote };
+  }
+  return { start: s, quote: index.text.slice(s, s + VIEWPORT_QUOTE_CHARS).replace(/\s+$/, '') };
+}
+
+/**
+ * Anchor for the current reading spot. The quote is text at the top of the
+ * viewport (found by layout when the engine has it, otherwise the same fraction
+ * of the text). Prefix, suffix and the heading before it travel with it.
+ */
 export function anchorFromViewport(doc: Document, docMtime: number | null): Anchor {
   const s = scroller(doc);
-  const h = s.scrollHeight || 1;
-  const fraction = clamp01(s.scrollTop / h);
-  let heading: Element | null = null;
-  for (const el of Array.from(doc.querySelectorAll(HEADINGS))) {
-    if (rectTop(el) <= 8) heading = el;
-    else break;
-  }
+  const fraction = clamp01(s.scrollTop / (s.scrollHeight || 1));
+  const index = buildTextIndex(doc.body ?? doc.documentElement);
+  if (!index.text) return { ...emptyAnchor(), fraction, doc_mtime: docMtime };
+  const picked = quoteFrom(index, firstVisibleTextPos(index) ?? fractionTextPos(index, fraction));
+  const qStart = picked.start;
+  const quote = picked.quote;
+  const pos = Math.min(qStart, index.text.length - 1);
+  const node = index.nodes[index.posNode[pos]];
+  const heading = node ? headingBefore(doc, node, index.posOffset[pos] ?? 0) : null;
   return {
     ...emptyAnchor(),
+    quote,
+    prefix: index.text.slice(Math.max(0, qStart - CONTEXT_CHARS), qStart),
+    suffix: index.text.slice(qStart + quote.length, qStart + quote.length + CONTEXT_CHARS),
     heading_id: heading ? headingId(heading) : '',
     heading_text: heading ? normalizeSpace(heading.textContent || '').trim().slice(0, 300) : '',
     fraction,
@@ -394,10 +527,11 @@ export function resolveInDocument(
 }
 
 /** Scroll the document so the resolved place is in view. */
-export function scrollToResolution(doc: Document, res: HtmlResolution): void {
+/** `top` puts a found passage at the very top (resume reading); the default leaves context above it. */
+export function scrollToResolution(doc: Document, res: HtmlResolution, place: 'third' | 'top' = 'third'): void {
   const s = scroller(doc);
   if (res.range) {
-    s.scrollTop = Math.max(0, s.scrollTop + rectTop(res.range) - s.clientHeight / 3);
+    s.scrollTop = Math.max(0, s.scrollTop + rectTop(res.range) - (place === 'top' ? 0 : s.clientHeight / 3));
     return;
   }
   if (res.element) {
@@ -409,7 +543,20 @@ export function scrollToResolution(doc: Document, res: HtmlResolution): void {
 
 // ---------------------------------------------------------------- reading position
 
-export type ReadingPosition = { fraction: number; progress: number; page: number | null; page_fraction: number | null };
+export type ReadingPosition = {
+  fraction: number;
+  progress: number;
+  page: number | null;
+  page_fraction: number | null;
+  /** Text that was at the top of the viewport, so resume can re-find it. */
+  quote?: string;
+  prefix?: string;
+  suffix?: string;
+  heading_id?: string;
+  heading_text?: string;
+  doc_mtime?: number | null;
+  doc_size?: number | null;
+};
 
 export function scrollMetrics(scrollTop: number, clientHeight: number, scrollHeight: number): { fraction: number; progress: number } {
   if (scrollHeight <= 0) return { fraction: 0, progress: 0 };
@@ -427,6 +574,50 @@ export function htmlReadingPosition(doc: Document): ReadingPosition {
 export function restoreHtmlPosition(doc: Document, fraction: number): void {
   const s = scroller(doc);
   s.scrollTop = clamp01(fraction) * s.scrollHeight;
+}
+
+/** Scroll position plus the visible text at the top, saved the same way as a bookmark anchor. */
+export function captureHtmlReading(doc: Document, docMtime: number | null, docSize: number | null = null): ReadingPosition {
+  const pos = htmlReadingPosition(doc);
+  const anchor = anchorFromViewport(doc, docMtime);
+  return {
+    ...pos,
+    quote: anchor.quote,
+    prefix: anchor.prefix,
+    suffix: anchor.suffix,
+    heading_id: anchor.heading_id,
+    heading_text: anchor.heading_text,
+    doc_mtime: anchor.doc_mtime,
+    doc_size: docSize,
+  };
+}
+
+export function readingAnchorFromPosition(pos: ReadingPosition): Anchor {
+  return {
+    ...emptyAnchor(),
+    quote: pos.quote ?? '',
+    prefix: pos.prefix ?? '',
+    suffix: pos.suffix ?? '',
+    heading_id: pos.heading_id ?? '',
+    heading_text: pos.heading_text ?? '',
+    fraction: pos.fraction,
+    page: pos.page,
+    page_fraction: pos.page_fraction,
+    doc_mtime: pos.doc_mtime ?? null,
+    doc_size: pos.doc_size ?? null,
+  };
+}
+
+/** Quote, then heading, then fraction — the same order as a bookmark. */
+export function resolveReadingPosition(doc: Document, pos: ReadingPosition, docMtime: number | null): HtmlResolution {
+  const anchor = readingAnchorFromPosition(pos);
+  return resolveInDocument(doc, anchor.quote.trim() ? 'passage' : 'spot', anchor, docMtime);
+}
+
+export function restoreHtmlReading(doc: Document, pos: ReadingPosition, docMtime: number | null): HtmlResolution {
+  const res = resolveReadingPosition(doc, pos, docMtime);
+  scrollToResolution(doc, res, 'top');
+  return res;
 }
 
 type PageBox = { page: number; top: number; height: number };
@@ -612,15 +803,30 @@ export function refreshHighlights(doc: Document, targets: HighlightTarget[], doc
 
 /**
  * Keep highlights alive while the page re-renders its own content (scripts that
- * replace nodes). Re-resolves after DOM changes settle; ignores our own <mark> edits.
+ * replace nodes). Repaint at most about once a second: the first change paints
+ * immediately, and changes during that second paint once more when it ends.
+ * Ignores our own <mark> edits.
  */
-export function watchHighlights(doc: Document, repaint: () => void, delayMs = 250): () => void {
+export function watchHighlights(doc: Document, repaint: () => void, intervalMs = 1000): () => void {
   const View = doc.defaultView as (Window & { MutationObserver?: typeof MutationObserver }) | null;
   const MO = View?.MutationObserver ?? (typeof MutationObserver !== 'undefined' ? MutationObserver : undefined);
   const target = doc.body ?? doc.documentElement;
   if (!MO || !target) return () => undefined;
-  let timer: ReturnType<typeof setTimeout> | undefined;
+  let trailing: ReturnType<typeof setTimeout> | undefined;
+  let lastRun = Number.NEGATIVE_INFINITY;
+  let stopped = false;
   const ours = (n: Node) => n.nodeType === 1 && (n as Element).hasAttribute?.(MARK_ATTR);
+  const run = () => {
+    if (stopped) return;
+    trailing = undefined;
+    lastRun = Date.now();
+    observer.disconnect();
+    try {
+      repaint();
+    } finally {
+      if (!stopped) observer.observe(target, { childList: true, subtree: true, characterData: true });
+    }
+  };
   const observer = new MO((records) => {
     const relevant = records.some((r) => {
       if (ours(r.target)) return false;
@@ -629,19 +835,18 @@ export function watchHighlights(doc: Document, repaint: () => void, delayMs = 25
       return nodes.some((n) => !ours(n));
     });
     if (!relevant) return;
-    clearTimeout(timer);
-    timer = setTimeout(() => {
-      observer.disconnect();
-      try {
-        repaint();
-      } finally {
-        observer.observe(target, { childList: true, subtree: true, characterData: true });
-      }
-    }, delayMs);
+    const elapsed = Date.now() - lastRun;
+    if (elapsed >= intervalMs) {
+      if (trailing) clearTimeout(trailing);
+      run();
+      return;
+    }
+    if (!trailing) trailing = setTimeout(run, intervalMs - elapsed);
   });
   observer.observe(target, { childList: true, subtree: true, characterData: true });
   return () => {
-    clearTimeout(timer);
+    stopped = true;
+    if (trailing) clearTimeout(trailing);
     observer.disconnect();
   };
 }

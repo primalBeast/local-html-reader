@@ -6,6 +6,7 @@
     x,
     y,
     canCopy,
+    canBookmark = true,
     onCopy,
     onBookmark,
     onClose,
@@ -13,6 +14,7 @@
     x: number;
     y: number;
     canCopy: boolean;
+    canBookmark?: boolean;
     onCopy: () => void | Promise<void>;
     onBookmark: () => void;
     onClose: () => void;
@@ -41,5 +43,7 @@
   {#if canCopy}
     <button type="button" role="menuitem" onclick={async () => { await onCopy(); onClose(); }}>Copy</button>
   {/if}
-  <button type="button" role="menuitem" onclick={() => { onBookmark(); onClose(); }}>Bookmark this</button>
+  {#if canBookmark}
+    <button type="button" role="menuitem" onclick={() => { onBookmark(); onClose(); }}>Bookmark this</button>
+  {/if}
 </div>

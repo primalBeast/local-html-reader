@@ -1,4 +1,14 @@
-import type { Anchor, BookmarkKind, BookmarkStatus } from './anchor';
+import type { Anchor, BookmarkKind, BookmarkStatus, ReadingPosition } from './anchor';
+
+/** Shown in the Bookmarks pane when the file was written by a newer app. */
+export const BOOKMARKS_READ_ONLY_NOTICE =
+  'These bookmarks were saved by a newer version of Local HTML Reader. You can open them, but this copy will not change them.';
+
+export type BookmarkView = {
+  tree: boolean;
+  /** Open folder keys (`tag:<name>` or `untagged`). */
+  open_tags: string[];
+};
 
 export type DocInfo = { exists: boolean; root_path: string; size: number; mtime: number };
 
@@ -19,13 +29,9 @@ export type Bookmark = {
   doc: DocInfo;
 };
 
-export type ReadingPositionRow = {
+export type ReadingPositionRow = ReadingPosition & {
   root_id: string;
   rel: string;
-  fraction: number;
-  progress: number;
-  page: number | null;
-  page_fraction: number | null;
   updated_at: string;
   doc: DocInfo;
 };
@@ -72,11 +78,20 @@ async function call<T>(url: string, init?: RequestInit): Promise<T> {
 }
 
 export const bookmarksApi = {
-  list: (slug: string) => call<{ bookmarks: Bookmark[]; tags: string[]; bookmarks_epoch: number }>(`${base(slug)}/bookmarks`),
+  list: (slug: string) =>
+    call<{ bookmarks: Bookmark[]; tags: string[]; bookmarks_epoch: number; view?: BookmarkView; read_only?: boolean }>(
+      `${base(slug)}/bookmarks`,
+    ),
   create: (slug: string, body: NewBookmark) =>
     call<Bookmark>(`${base(slug)}/bookmarks`, { method: 'POST', body: JSON.stringify(body) }),
   update: (slug: string, id: string, body: BookmarkPatch) =>
     call<Bookmark>(`${base(slug)}/bookmarks/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify(body) }),
+  /** Tree view and open tag folders. Does not bump bookmarks_epoch. */
+  saveView: (slug: string, view: BookmarkView) =>
+    call<{ view: BookmarkView }>(`${base(slug)}/bookmarks/view`, {
+      method: 'PATCH',
+      body: JSON.stringify({ tree: view.tree === true, open_tags: view.open_tags }),
+    }),
   remove: (slug: string, id: string) =>
     call<{ ok: boolean }>(`${base(slug)}/bookmarks/${encodeURIComponent(id)}`, { method: 'DELETE' }),
   recent: (slug: string, n = 10) => call<{ positions: ReadingPositionRow[] }>(`${base(slug)}/positions?recent=${n}`),
@@ -87,7 +102,7 @@ export const bookmarksApi = {
     slug: string,
     rootId: string,
     rel: string,
-    pos: { fraction: number; progress: number; page: number | null; page_fraction: number | null },
+    pos: ReadingPosition,
     keepalive = false,
   ) =>
     fetch(`${base(slug)}/positions/${relPath(rootId, rel)}`, {
@@ -234,6 +249,34 @@ export function saveBookmarkTreePrefs(storage: BookmarkTreeStorage, slug: string
       openFolders: (prefs.openFolders ?? []).filter((x) => typeof x === 'string'),
     }),
   );
+}
+
+export function normalizeBookmarkView(raw: unknown): BookmarkView {
+  if (!raw || typeof raw !== 'object') return { tree: false, open_tags: [] };
+  const data = raw as { tree?: unknown; open_tags?: unknown };
+  const tags = Array.isArray(data.open_tags)
+    ? data.open_tags.filter((x): x is string => typeof x === 'string' && x.trim() !== '')
+    : [];
+  return { tree: data.tree === true, open_tags: tags };
+}
+
+/**
+ * One-time move from localStorage. The server wins once it has a tree flag or any
+ * open folder. A still-default server view picks up a local choice worth keeping.
+ */
+export function migrateBookmarkView(
+  server: BookmarkView,
+  local: BookmarkTreePrefs | null,
+): { view: BookmarkView; write: boolean } {
+  if (!local) return { view: server, write: false };
+  const fromLocal: BookmarkView = {
+    tree: local.enabled === true,
+    open_tags: (local.openFolders ?? []).filter((x) => typeof x === 'string' && x !== ''),
+  };
+  const serverDefault = !server.tree && server.open_tags.length === 0;
+  const localUseful = fromLocal.tree || fromLocal.open_tags.length > 0;
+  if (serverDefault && localUseful) return { view: fromLocal, write: true };
+  return { view: server, write: false };
 }
 
 /** Parse the tag input: commas or Enter separate; flat, case-insensitive unique. */

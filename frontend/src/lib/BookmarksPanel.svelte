@@ -1,93 +1,51 @@
 <script lang="ts">
   import {
+    BOOKMARKS_READ_ONLY_NOTICE,
     groupBookmarks,
     groupBookmarksByTag,
-    loadBookmarkTreePrefs,
-    saveBookmarkTreePrefs,
     type Bookmark,
     type ReadingPositionRow,
   } from './bookmarksApi';
   import { windowsFullPath, windowsRelPath } from './api';
 
   let {
-    projectSlug,
     bookmarks,
     tags,
     recent,
     selectedTags,
     openKey = null,
+    treeView = false,
+    openTags = [],
+    readOnly = false,
     onToggleTag,
     onOpenBookmark,
     onOpenRecent,
     onEdit,
     onDelete,
     onConfirm,
+    onSetTreeView,
+    onToggleFolder,
   }: {
-    projectSlug: string | null;
     bookmarks: Bookmark[];
     tags: string[];
     recent: ReadingPositionRow[];
     selectedTags: string[];
     openKey?: string | null;
+    /** From the project's bookmarks file, so it survives a private-mode webview. */
+    treeView?: boolean;
+    openTags?: string[];
+    readOnly?: boolean;
     onToggleTag: (tag: string) => void;
     onOpenBookmark: (b: Bookmark) => void;
     onOpenRecent: (p: ReadingPositionRow) => void;
     onEdit: (b: Bookmark) => void;
     onDelete: (b: Bookmark) => void;
     onConfirm: (b: Bookmark) => void;
+    onSetTreeView: (on: boolean) => void;
+    onToggleFolder: (key: string) => void;
   } = $props();
 
-  // Tree-view checkbox and open folders are kept per project in localStorage
-  // (key lhr.bookmarks.tree.<slug>). It is a per-window view preference, like the
-  // sidebar width cache, so it does not need the settings store or the server.
-  let treeView = $state(false);
-  let openFolders = $state<string[]>([]);
-  let loadedFor: string | null = null;
   let expanded = $state<string[]>([]);
-
-  function storage(): Storage | null {
-    try {
-      return window.localStorage;
-    } catch {
-      return null;
-    }
-  }
-
-  $effect(() => {
-    const slug = projectSlug;
-    if (slug === loadedFor) return;
-    loadedFor = slug;
-    expanded = [];
-    const st = storage();
-    if (!slug || !st) {
-      treeView = false;
-      openFolders = [];
-      return;
-    }
-    const prefs = loadBookmarkTreePrefs(st, slug);
-    treeView = prefs.enabled;
-    openFolders = prefs.openFolders;
-  });
-
-  function persist() {
-    const st = storage();
-    if (!projectSlug || !st) return;
-    try {
-      saveBookmarkTreePrefs(st, projectSlug, { enabled: treeView, openFolders });
-    } catch {
-      /* storage full or blocked: the view still works for this session */
-    }
-  }
-
-  function setTreeView(on: boolean) {
-    treeView = on;
-    persist();
-  }
-
-  function toggleFolder(key: string) {
-    openFolders = openFolders.includes(key) ? openFolders.filter((k) => k !== key) : [...openFolders, key];
-    persist();
-  }
 
   function toggleExpanded(id: string) {
     expanded = expanded.includes(id) ? expanded.filter((k) => k !== id) : [...expanded, id];
@@ -119,7 +77,7 @@
   }
 </script>
 
-{#snippet bookmarkRow(b: Bookmark)}
+{#snippet bookmarkRow(b: Bookmark, showFile: boolean)}
   <li class="bm-item">
     <div class="bm-line">
       <button
@@ -134,10 +92,10 @@
       <button type="button" class="bm-row" onclick={() => onOpenBookmark(b)} title={tooltip(b)}>
         <span class="bm-kind" aria-hidden="true">{b.kind === 'passage' ? '❝' : '◆'}</span>
         <span class="bm-label">{b.label}</span>
-        <span class="bm-doc-short">{baseName(b.rel)}</span>
+        {#if showFile}<span class="bm-doc-short">{baseName(b.rel)}</span>{/if}
         <span class={`bm-dot ${b.status}`} role="img" aria-label={b.status}></span>
       </button>
-      {#if b.status === 'approximate' || b.status === 'changed'}
+      {#if !readOnly && (b.status === 'approximate' || b.status === 'changed')}
         <button
           type="button"
           class="bm-confirm"
@@ -154,22 +112,28 @@
             {#each b.tags as t (t)}<span class="tag-chip small">{t}</span>{/each}
           </div>
         {/if}
-        <div class="bm-actions">
-          <button type="button" class="btn-ghost btn-small" onclick={() => onEdit(b)}>Edit</button>
-          <button type="button" class="btn-ghost btn-small" onclick={() => onDelete(b)}>Delete</button>
-        </div>
+        {#if !readOnly}
+          <div class="bm-actions">
+            <button type="button" class="btn-ghost btn-small" onclick={() => onEdit(b)}>Edit</button>
+            <button type="button" class="btn-ghost btn-small" onclick={() => onDelete(b)}>Delete</button>
+          </div>
+        {/if}
       </div>
     {/if}
   </li>
 {/snippet}
 
 <div class="bookmarks-panel">
+  {#if readOnly}
+    <p class="bm-readonly" role="status">{BOOKMARKS_READ_ONLY_NOTICE}</p>
+  {/if}
   <label class="bm-tree-label">
     <input
       type="checkbox"
       class="bm-tree-toggle"
       checked={treeView}
-      onchange={(e) => setTreeView(e.currentTarget.checked)}
+      disabled={readOnly}
+      onchange={(e) => onSetTreeView(e.currentTarget.checked)}
     />
     Tree view by tag
   </label>
@@ -223,13 +187,13 @@
 
     {#if treeView}
       {#each folders as f (f.key)}
-        {@const open = openFolders.includes(f.key)}
+        {@const open = openTags.includes(f.key)}
         <div class="bm-folder" class:untagged={f.untagged}>
           <button
             type="button"
             class="bm-folder-head"
             aria-expanded={open}
-            onclick={() => toggleFolder(f.key)}
+            onclick={() => onToggleFolder(f.key)}
           >
             <span class="bm-folder-caret" class:open aria-hidden="true">›</span>
             <span class="bm-folder-name">{f.label}</span>
@@ -238,7 +202,7 @@
           {#if open}
             <ul class="bm-list">
               {#each f.items as b (b.id)}
-                {@render bookmarkRow(b)}
+                {@render bookmarkRow(b, true)}
               {/each}
             </ul>
           {/if}
@@ -253,7 +217,7 @@
           </div>
           <ul class="bm-list">
             {#each g.items as b (b.id)}
-              {@render bookmarkRow(b)}
+              {@render bookmarkRow(b, false)}
             {/each}
           </ul>
         </div>

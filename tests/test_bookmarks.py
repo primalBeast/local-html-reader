@@ -355,6 +355,188 @@ def test_delete_project_removes_bookmarks(env):
     assert not path.exists()
 
 
+def test_read_oserror_retries_then_503_and_keeps_the_file(env, monkeypatch):
+    """A locked or unreadable file is retried, then 503. It is never replaced with an empty store."""
+    import lhr.bookmarks as bmod
+
+    c, slug = env["client"], env["slug"]
+    created = c.post(f"/api/projects/{slug}/bookmarks", json=_bm_body(env)).json()
+    path = _bpath(env)
+    original = path.read_bytes()
+    monkeypatch.setattr(bmod, "_READ_RETRY_DELAYS", (0, 0, 0))
+    calls = {"n": 0}
+    real = bmod._read_store_text
+
+    def boom(p):
+        calls["n"] += 1
+        raise PermissionError("denied")
+
+    monkeypatch.setattr(bmod, "_read_store_text", boom)
+    listed = c.get(f"/api/projects/{slug}/bookmarks")
+    assert listed.status_code == 503
+    assert calls["n"] == 1 + len(bmod._READ_RETRY_DELAYS)
+    assert path.read_bytes() == original
+    assert list(path.parent.glob("bookmarks.json.corrupt-*")) == []
+    posted = c.post(f"/api/projects/{slug}/bookmarks", json=_bm_body(env, label="should not land"))
+    assert posted.status_code == 503
+    assert path.read_bytes() == original
+    monkeypatch.setattr(bmod, "_read_store_text", real)
+    again = c.get(f"/api/projects/{slug}/bookmarks").json()
+    assert [b["id"] for b in again["bookmarks"]] == [created["id"]]
+
+
+def test_newer_schema_is_read_only_and_not_renamed(env):
+    from lhr import bookmarks as bmod
+    from lhr import projects
+
+    c, slug = env["client"], env["slug"]
+    path = _bpath(env)
+    payload = {
+        "schema_version": 2,
+        "bookmarks": [
+            {
+                "id": "bm_future",
+                "root_id": env["root_id"],
+                "rel": "index.html",
+                "kind": "spot",
+                "label": "Future",
+                "note": "keep",
+                "tags": ["later"],
+                "anchor": {"quote": "", "fraction": 0.2, "heading_text": "A"},
+                "status": "exact",
+                "created_at": "t",
+                "updated_at": "t",
+            }
+        ],
+        "positions": [
+            {"root_id": env["root_id"], "rel": "index.html", "fraction": 0.3, "progress": 0.4, "quote": "hello"}
+        ],
+        "view": {"tree": True, "open_tags": ["tag:later"]},
+        "future_field": {"keep": True},
+    }
+    path.write_text(json.dumps(payload), encoding="utf-8")
+    original = path.read_bytes()
+    listed = c.get(f"/api/projects/{slug}/bookmarks")
+    assert listed.status_code == 200, listed.text
+    body = listed.json()
+    assert body["read_only"] is True
+    assert body["bookmarks"][0]["label"] == "Future"
+    assert body["bookmarks"][0]["stored_status"] == "exact"
+    assert body["view"] == {"tree": True, "open_tags": ["tag:later"]}
+    assert path.read_bytes() == original
+    assert list(path.parent.glob("bookmarks.json.corrupt-*")) == []
+
+    detail = "newer version"
+    for call in (
+        lambda: c.post(f"/api/projects/{slug}/bookmarks", json=_bm_body(env)),
+        lambda: c.patch(f"/api/projects/{slug}/bookmarks/bm_future", json={"label": "nope"}),
+        lambda: c.delete(f"/api/projects/{slug}/bookmarks/bm_future"),
+        lambda: c.put(
+            f"/api/projects/{slug}/positions/{env['root_id']}/index.html",
+            json={"fraction": 0.5, "progress": 0.5},
+        ),
+        lambda: c.patch(f"/api/projects/{slug}/bookmarks/view", json={"tree": False, "open_tags": []}),
+    ):
+        r = call()
+        assert r.status_code == 409, r.text
+        assert detail in r.json()["detail"]
+        assert path.read_bytes() == original
+
+    # GET position still works. The file is not rewritten as schema 1.
+    got = c.get(f"/api/projects/{slug}/positions/{env['root_id']}/index.html").json()["position"]
+    assert got["quote"] == "hello" and got["fraction"] == 0.3
+    assert path.read_bytes() == original
+
+    other = projects.create_project("Newer copy")["slug"]
+    assert bmod.copy_bookmarks(slug, other) is True
+    copied = json.loads(bmod.bookmarks_path(other).read_text(encoding="utf-8"))
+    assert copied["schema_version"] == 2
+    assert copied["future_field"] == {"keep": True}
+    assert path.read_bytes() == original
+
+
+def test_view_persists_without_bumping_epoch(env):
+    c, slug = env["client"], env["slug"]
+    epoch = _settings()["bookmarks_epoch"]
+    r = c.patch(
+        f"/api/projects/{slug}/bookmarks/view",
+        json={"tree": True, "open_tags": ["tag:work", "untagged", "tag:work", 3]},
+    )
+    assert r.status_code == 200, r.text
+    assert r.json()["view"] == {"tree": True, "open_tags": ["tag:work", "untagged"]}
+    assert _settings()["bookmarks_epoch"] == epoch
+    listed = c.get(f"/api/projects/{slug}/bookmarks").json()
+    assert listed["read_only"] is False
+    assert listed["view"] == {"tree": True, "open_tags": ["tag:work", "untagged"]}
+    raw = json.loads(_bpath(env).read_text(encoding="utf-8"))
+    assert raw["view"]["tree"] is True
+    assert raw["schema_version"] == 1
+    # A bookmark write still bumps the epoch; the view stays.
+    c.post(f"/api/projects/{slug}/bookmarks", json=_bm_body(env))
+    assert _settings()["bookmarks_epoch"] == epoch + 1
+    assert json.loads(_bpath(env).read_text(encoding="utf-8"))["view"]["open_tags"] == ["tag:work", "untagged"]
+
+
+def test_position_stores_anchor_text(env):
+    c, slug, rid = env["client"], env["slug"], env["root_id"]
+    body = {
+        "fraction": 0.42,
+        "progress": 0.55,
+        "quote": "hello there",
+        "prefix": "A ",
+        "suffix": " friend",
+        "heading_id": "a",
+        "heading_text": "A",
+        "doc_mtime": 123.5,
+        "doc_size": 99,
+    }
+    saved = c.put(f"/api/projects/{slug}/positions/{rid}/index.html", json=body)
+    assert saved.status_code == 200, saved.text
+    pos = saved.json()["position"]
+    assert pos["quote"] == "hello there"
+    assert pos["prefix"] == "A " and pos["suffix"] == " friend"
+    assert pos["heading_id"] == "a" and pos["heading_text"] == "A"
+    assert pos["doc_mtime"] == 123.5 and pos["doc_size"] == 99
+    assert pos["fraction"] == 0.42 and pos["progress"] == 0.55
+    got = c.get(f"/api/projects/{slug}/positions/{rid}/index.html").json()["position"]
+    assert got["quote"] == "hello there" and got["doc_size"] == 99
+    raw = json.loads(_bpath(env).read_text(encoding="utf-8"))["positions"][0]
+    assert raw["quote"] == "hello there" and raw["heading_id"] == "a" and raw["doc_size"] == 99
+
+
+def test_exact_refind_refreshes_mtime_and_size_without_status_or_epoch(env):
+    c, slug = env["client"], env["slug"]
+    bm = c.post(f"/api/projects/{slug}/bookmarks", json=_bm_body(env)).json()
+    epoch = _settings()["bookmarks_epoch"]
+    anchor = dict(bm["anchor"])
+    anchor["doc_mtime"] = 999.0
+    anchor["doc_size"] = 50
+    r = c.patch(f"/api/projects/{slug}/bookmarks/{bm['id']}", json={"anchor": anchor})
+    assert r.status_code == 200, r.text
+    got = r.json()
+    assert got["status"] == "exact"
+    assert got["stored_status"] == "exact"
+    assert got["anchor"]["doc_mtime"] == 999.0
+    assert got["anchor"]["doc_size"] == 50
+    assert got["anchor"]["quote"] == "hello"
+    assert got["updated_at"] == bm["updated_at"]
+    assert _settings()["bookmarks_epoch"] == epoch
+    stored = json.loads(_bpath(env).read_text(encoding="utf-8"))["bookmarks"][0]
+    assert stored["status"] == "exact"
+    assert stored["anchor"]["doc_size"] == 50
+    assert stored["updated_at"] == bm["updated_at"]
+    # A real anchor edit still bumps the epoch and the status can change.
+    moved = dict(got["anchor"])
+    moved["quote"] = "hello there"
+    r2 = c.patch(
+        f"/api/projects/{slug}/bookmarks/{bm['id']}",
+        json={"anchor": moved, "status": "approximate"},
+    )
+    assert r2.status_code == 200
+    assert r2.json()["status"] == "approximate"
+    assert _settings()["bookmarks_epoch"] == epoch + 1
+
+
 def test_confirm_reanchors_and_can_turn_passage_into_spot(env):
     c, slug = env["client"], env["slug"]
     bm = c.post(f"/api/projects/{slug}/bookmarks", json=_bm_body(env, status="approximate")).json()

@@ -1623,6 +1623,17 @@ iframe.doc-frame.viewer-under {
   gap: 0.7rem;
 }
 
+.bm-readonly {
+  margin: 0;
+  padding: 0.45rem 0.55rem;
+  border: 1px solid var(--border-strong);
+  border-radius: 6px;
+  background: rgba(251, 191, 36, 0.08);
+  color: var(--text);
+  font-size: 0.78rem;
+  line-height: 1.35;
+}
+
 .bm-section h3 {
   margin: 0 0 0.4rem;
   font-size: 0.7rem;

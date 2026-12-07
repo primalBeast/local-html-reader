@@ -4,6 +4,8 @@ import { svelte } from '@sveltejs/vite-plugin-svelte';
 export default defineConfig({
   base: '/',
   plugins: [svelte()],
+  // Vitest otherwise resolves Svelte's server build, where mount() does not exist.
+  ...(process.env.VITEST ? { resolve: { conditions: ['browser'] } } : {}),
   server: {
     port: 5173,
     proxy: {
