@@ -2668,6 +2668,7 @@
       {#if sideTab === 'bookmarks'}
         <div class="scroll">
           <BookmarksPanel
+            projectSlug={currentSlug}
             {bookmarks}
             tags={bookmarkTags}
             recent={recentReading}

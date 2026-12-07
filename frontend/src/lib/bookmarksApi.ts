@@ -98,16 +98,21 @@ export const bookmarksApi = {
     }),
 };
 
+/** True when the bookmark carries every selected tag (case-insensitive). An empty filter matches all. */
+export function bookmarkHasTags(b: Pick<Bookmark, 'tags'>, selectedTags: string[]): boolean {
+  if (selectedTags.length === 0) return true;
+  const tags = b.tags.map((t) => t.toLowerCase());
+  return selectedTags.every((t) => tags.includes(t.toLowerCase()));
+}
+
 /** Bookmarks grouped by document, filtered to those that carry every selected tag. */
 export function groupBookmarks(
   rows: Bookmark[],
   selectedTags: string[],
 ): { key: string; root_id: string; rel: string; missing: boolean; items: Bookmark[] }[] {
-  const want = selectedTags.map((t) => t.toLowerCase());
   const groups = new Map<string, { key: string; root_id: string; rel: string; missing: boolean; items: Bookmark[] }>();
   for (const b of rows) {
-    const tags = b.tags.map((t) => t.toLowerCase());
-    if (!want.every((t) => tags.includes(t))) continue;
+    if (!bookmarkHasTags(b, selectedTags)) continue;
     const key = `${b.root_id}:${b.rel}`;
     let g = groups.get(key);
     if (!g) {
@@ -120,6 +125,115 @@ export function groupBookmarks(
   out.sort((a, b) => a.rel.localeCompare(b.rel));
   for (const g of out) g.items.sort((a, b) => (a.anchor.fraction ?? 0) - (b.anchor.fraction ?? 0));
   return out;
+}
+
+/** Folder key for bookmarks with no usable tags. Always rendered last, never sorted in with real tags. */
+export const UNTAGGED_FOLDER_KEY = 'untagged';
+
+/** Stable folder id for a tag. Case and surrounding space do not make a second folder. */
+export function tagFolderKey(tag: string): string {
+  return `tag:${tag.trim().toLowerCase()}`;
+}
+
+export type TagFolder = {
+  /** `tag:<lower-case name>` or `untagged`. This is what we persist as an open folder. */
+  key: string;
+  label: string;
+  untagged: boolean;
+  items: Bookmark[];
+};
+
+function sortFolderItems(items: Bookmark[]): void {
+  items.sort((a, b) => {
+    const rel = a.rel.localeCompare(b.rel, 'en', { sensitivity: 'base' });
+    if (rel) return rel;
+    const frac = (a.anchor?.fraction ?? 0) - (b.anchor?.fraction ?? 0);
+    if (frac) return frac;
+    return a.id.localeCompare(b.id);
+  });
+}
+
+/**
+ * One folder per tag, A to Z (case-insensitive). A bookmark is listed under every
+ * tag it has. Bookmarks with no tags go in a single "Untagged" folder at the bottom.
+ * The tag-chip filter still applies: a bookmark must carry every selected tag.
+ */
+export function groupBookmarksByTag(rows: Bookmark[], selectedTags: string[]): TagFolder[] {
+  const folders = new Map<string, TagFolder>();
+  const untagged: Bookmark[] = [];
+  for (const b of rows) {
+    if (!bookmarkHasTags(b, selectedTags)) continue;
+    const seen = new Set<string>();
+    let tagged = false;
+    for (const raw of b.tags) {
+      const label = raw.trim();
+      if (!label) continue;
+      const key = tagFolderKey(label);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      tagged = true;
+      let folder = folders.get(key);
+      if (!folder) {
+        folder = { key, label, untagged: false, items: [] };
+        folders.set(key, folder);
+      }
+      folder.items.push(b);
+    }
+    if (!tagged) untagged.push(b);
+  }
+  const out = [...folders.values()].sort((a, b) => a.label.localeCompare(b.label, 'en', { sensitivity: 'base' }));
+  for (const folder of out) sortFolderItems(folder.items);
+  if (untagged.length) {
+    sortFolderItems(untagged);
+    out.push({ key: UNTAGGED_FOLDER_KEY, label: 'Untagged', untagged: true, items: untagged });
+  }
+  return out;
+}
+
+export type BookmarkTreePrefs = {
+  enabled: boolean;
+  /** Open folder keys (`tag:<name>` or `untagged`). Missing keys are closed. */
+  openFolders: string[];
+};
+
+/** Minimal storage so tests can pass a plain object. The panel passes `localStorage`. */
+export type BookmarkTreeStorage = {
+  getItem(key: string): string | null;
+  setItem(key: string, value: string): void;
+};
+
+/**
+ * Tree-view checkbox and which tag folders are open.
+ * One record per project slug, so opening a folder in one project does not open it in another.
+ * Key shape matches the other UI prefs (`lhr.sidebar_width`): `lhr.bookmarks.tree.<slug>`.
+ * Value: `{ enabled: boolean, openFolders: string[] }`.
+ */
+export function bookmarkTreeStorageKey(slug: string): string {
+  return `lhr.bookmarks.tree.${slug}`;
+}
+
+export function loadBookmarkTreePrefs(storage: BookmarkTreeStorage, slug: string): BookmarkTreePrefs {
+  try {
+    const raw = storage.getItem(bookmarkTreeStorageKey(slug));
+    if (!raw) return { enabled: false, openFolders: [] };
+    const data = JSON.parse(raw) as { enabled?: unknown; openFolders?: unknown };
+    return {
+      enabled: data?.enabled === true,
+      openFolders: Array.isArray(data?.openFolders) ? data.openFolders.filter((x): x is string => typeof x === 'string') : [],
+    };
+  } catch {
+    return { enabled: false, openFolders: [] };
+  }
+}
+
+export function saveBookmarkTreePrefs(storage: BookmarkTreeStorage, slug: string, prefs: BookmarkTreePrefs): void {
+  storage.setItem(
+    bookmarkTreeStorageKey(slug),
+    JSON.stringify({
+      enabled: prefs.enabled === true,
+      openFolders: (prefs.openFolders ?? []).filter((x) => typeof x === 'string'),
+    }),
+  );
 }
 
 /** Parse the tag input: commas or Enter separate; flat, case-insensitive unique. */
