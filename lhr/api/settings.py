@@ -22,6 +22,8 @@ ALLOWED = {
     "sidebar_width",
     "search_history",
     "page_search_history",
+    "search_context",
+    "search_all_hits",
 }
 
 HistoryBucket = Literal["search_history", "page_search_history"]

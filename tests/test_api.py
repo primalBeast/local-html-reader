@@ -106,6 +106,40 @@ def test_favicon_is_app_icon(client: TestClient):
     assert "icon" in (r.headers.get("content-type") or "")
 
 
+def test_search_context_settings(client: TestClient):
+    """Context length and All hits live in server settings and do not bump epochs."""
+    client.patch("/api/settings", json={"projects_epoch": 4})
+    before = client.get("/api/settings").json()
+    assert before["search_context"] == "medium"
+    assert before["search_all_hits"] is False
+    assert before["projects_epoch"] == 4
+
+    bad = client.patch("/api/settings", json={"search_context": "huge", "search_all_hits": "yes"})
+    assert bad.status_code == 200
+    assert bad.json()["search_context"] == "medium"
+    assert bad.json()["search_all_hits"] is False
+    assert bad.json()["projects_epoch"] == 4
+    assert bad.json()["bookmarks_epoch"] == before["bookmarks_epoch"]
+
+    ok = client.patch("/api/settings", json={"search_context": " LONG ", "search_all_hits": True})
+    body = ok.json()
+    assert body["search_context"] == "long"
+    assert body["search_all_hits"] is True
+    assert body["projects_epoch"] == 4
+    assert body["bookmarks_epoch"] == before["bookmarks_epoch"]
+
+    again = client.get("/api/settings").json()
+    assert again["search_context"] == "long"
+    assert again["search_all_hits"] is True
+    assert again["projects_epoch"] == 4
+    assert again["bookmarks_epoch"] == before["bookmarks_epoch"]
+
+    short = client.patch("/api/settings", json={"search_context": "short", "search_all_hits": False})
+    assert short.json()["search_context"] == "short"
+    assert short.json()["search_all_hits"] is False
+    assert short.json()["projects_epoch"] == 4
+
+
 def test_settings_round_trip(client: TestClient):
     r = client.get("/api/settings")
     assert r.status_code == 200
