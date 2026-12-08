@@ -155,6 +155,18 @@ export function formatHitCount(total: number, capped = false): string {
   return capped ? `${n}+` : `${n}`;
 }
 
+/**
+ * Badge for the open file. The count comes from the viewer.
+ * `capped` is the server flag (the tree node, or /api/hits), never a client hit cap.
+ */
+export function openFileMatchCount(
+  count: number,
+  serverCapped: boolean | undefined,
+): { match_count: number; capped: boolean } {
+  const match_count = Number.isFinite(count) ? Math.max(0, Math.trunc(count)) : 0;
+  return { match_count, capped: serverCapped === true };
+}
+
 export function hitViewStatus(state: FileHitState | null | undefined): HitViewStatus {
   if (!state) return 'idle';
   if (state.status === 'loading') return 'loading';
@@ -448,6 +460,86 @@ export function persistSearchPanel(
 export function clampPeekHeight(height: number, max = PEEK_MAX): number {
   if (!Number.isFinite(height)) return PEEK_DEFAULT;
   return Math.round(Math.min(max, Math.max(PEEK_MIN, height)));
+}
+
+export const PEEK_SAVE_DELAY = 300;
+
+export type PeekSettings = {
+  search_peek_height: number;
+  search_peek_collapsed: boolean;
+};
+
+export function normalizePeekHeight(value: unknown): number {
+  if (typeof value === 'number' && Number.isFinite(value)) return clampPeekHeight(value);
+  if (typeof value === 'string' && value.trim()) {
+    const n = Number(value);
+    if (Number.isFinite(n)) return clampPeekHeight(n);
+  }
+  return PEEK_DEFAULT;
+}
+
+export function normalizePeekCollapsed(value: unknown): boolean {
+  return value === true;
+}
+
+export function readPeekSettings(
+  raw: { search_peek_height?: unknown; search_peek_collapsed?: unknown } | null | undefined,
+): PeekSettings {
+  return {
+    search_peek_height: normalizePeekHeight(raw?.search_peek_height),
+    search_peek_collapsed: normalizePeekCollapsed(raw?.search_peek_collapsed),
+  };
+}
+
+/** Body for PATCH /api/settings. Epoch fields are not included. */
+export function peekSettingsPatch(peek: PeekSettings): PeekSettings {
+  return {
+    search_peek_height: normalizePeekHeight(peek.search_peek_height),
+    search_peek_collapsed: peek.search_peek_collapsed === true,
+  };
+}
+
+/**
+ * Save the peek on the server. `storage` is accepted so a test can prove
+ * these keys are never written to localStorage.
+ */
+export function persistPeekSettings(
+  peek: PeekSettings,
+  save: (body: PeekSettings) => void,
+  storage?: { setItem: (key: string, value: string) => void },
+): void {
+  void storage;
+  save(peekSettingsPatch(peek));
+}
+
+/** Drag resets the timer. `flush` saves immediately (pointer-up or collapse). */
+export function createPeekSaver(save: (body: PeekSettings) => void, delay = PEEK_SAVE_DELAY) {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let latest: PeekSettings | null = null;
+  const write = () => {
+    timer = undefined;
+    if (!latest) return;
+    const body = latest;
+    latest = null;
+    persistPeekSettings(body, save);
+  };
+  return {
+    drag(peek: PeekSettings) {
+      latest = peek;
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(write, delay);
+    },
+    flush(peek: PeekSettings) {
+      latest = peek;
+      if (timer) clearTimeout(timer);
+      write();
+    },
+    cancel() {
+      if (timer) clearTimeout(timer);
+      timer = undefined;
+      latest = null;
+    },
+  };
 }
 
 export function splitParagraph(

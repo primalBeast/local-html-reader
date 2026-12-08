@@ -368,6 +368,35 @@ def page_at(text: str, offset: int) -> int:
     return text.count("\f", 0, offset) + 1
 
 
+def pdf_hit_places(corpus: str, spans: list[tuple[int, int]]) -> list[tuple[int, int]]:
+    """``(page, page_index)`` for each span, in document order.
+
+    ``page`` is 1 plus the number of form feeds before the hit.
+    ``page_index`` is how many earlier hits are on that same page.
+    """
+    places: list[tuple[int, int]] = []
+    feeds = 0
+    cursor = 0
+    page = 1
+    on_page = 0
+    length = len(corpus)
+    for start, _end in spans:
+        if start < 0:
+            start = 0
+        elif start > length:
+            start = length
+        if start > cursor:
+            feeds += corpus.count("\f", cursor, start)
+            cursor = start
+        next_page = feeds + 1
+        if next_page != page:
+            page = next_page
+            on_page = 0
+        places.append((page, on_page))
+        on_page += 1
+    return places
+
+
 def _trim_paragraph(
     paragraph: str,
     match_start: int,
@@ -681,8 +710,19 @@ def _pdf_text(path: Path, *, max_bytes: int) -> str:
     return _pdf_text_pypdf(path)
 
 
+_PDFIUM_LOCK = threading.Lock()
+
+
 def _pdf_text_pdfium(path: Path) -> str:
-    """Visible page text, using the same PDFium engine family as the viewer."""
+    """Visible page text, using the same PDFium engine family as the viewer.
+
+    PDFium is not thread-safe, and search runs several threads, so calls are serialized.
+    """
+    with _PDFIUM_LOCK:
+        return _pdf_text_pdfium_unlocked(path)
+
+
+def _pdf_text_pdfium_unlocked(path: Path) -> str:
     try:
         import pypdfium2 as pdfium
     except ImportError:

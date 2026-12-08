@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { findQuote } from './anchor';
 import type { TreeNode } from './api';
 import {
@@ -8,8 +8,10 @@ import {
   contextsAgree,
   displayHitText,
   fileKey,
+  createPeekSaver,
   formatHitCount,
   filesInTree,
+  openFileMatchCount,
   rowBefore,
   groupAllHits,
   hitAfter,
@@ -18,7 +20,9 @@ import {
   isHitFocusTarget,
   locateHit,
   nextFileCount,
+  persistPeekSettings,
   persistSearchPanel,
+  readPeekSettings,
   readSearchPanel,
   rowIndexForHit,
   stepHit,
@@ -378,6 +382,69 @@ describe('formatHitCount', () => {
     expect(formatHitCount(12, false)).toBe('12');
     expect(formatHitCount(32000, true)).toBe('32000+');
     expect(formatHitCount(0, false)).toBe('0');
+  });
+});
+
+describe('openFileMatchCount', () => {
+  it('uses the server capped flag and does not invent one from the count', () => {
+    expect(openFileMatchCount(12, false)).toEqual({ match_count: 12, capped: false });
+    expect(openFileMatchCount(32000, true)).toEqual({ match_count: 32000, capped: true });
+    expect(openFileMatchCount(32000, false)).toEqual({ match_count: 32000, capped: false });
+    expect(openFileMatchCount(32000, undefined)).toEqual({ match_count: 32000, capped: false });
+    expect(openFileMatchCount(3, true)).toEqual({ match_count: 3, capped: true });
+  });
+});
+
+describe('peek settings', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('reads and clamps the server peek settings', () => {
+    expect(readPeekSettings(null)).toEqual({ search_peek_height: 160, search_peek_collapsed: false });
+    expect(readPeekSettings({ search_peek_height: 10, search_peek_collapsed: 'yes' })).toEqual({
+      search_peek_height: 72,
+      search_peek_collapsed: false,
+    });
+    expect(readPeekSettings({ search_peek_height: 200, search_peek_collapsed: true })).toEqual({
+      search_peek_height: 200,
+      search_peek_collapsed: true,
+    });
+  });
+
+  it('saves peek height and collapsed on the server, not localStorage', () => {
+    const saved: unknown[] = [];
+    const local: string[] = [];
+    persistPeekSettings(
+      { search_peek_height: 9999, search_peek_collapsed: true },
+      (body) => saved.push(body),
+      { setItem: (key) => local.push(key) },
+    );
+    expect(saved).toEqual([{ search_peek_height: 420, search_peek_collapsed: true }]);
+    const body = saved[0] as Record<string, unknown>;
+    expect(body).not.toHaveProperty('projects_epoch');
+    expect(body).not.toHaveProperty('bookmarks_epoch');
+    expect(local).toEqual([]);
+  });
+
+  it('debounces drag saves and flushes on pointerup', () => {
+    vi.useFakeTimers();
+    const saved: unknown[] = [];
+    const saver = createPeekSaver((body) => saved.push(body), 300);
+    saver.drag({ search_peek_height: 180, search_peek_collapsed: false });
+    saver.drag({ search_peek_height: 200, search_peek_collapsed: false });
+    vi.advanceTimersByTime(299);
+    expect(saved).toEqual([]);
+    vi.advanceTimersByTime(1);
+    expect(saved).toEqual([{ search_peek_height: 200, search_peek_collapsed: false }]);
+    saver.drag({ search_peek_height: 220, search_peek_collapsed: false });
+    saver.flush({ search_peek_height: 240, search_peek_collapsed: true });
+    expect(saved).toEqual([
+      { search_peek_height: 200, search_peek_collapsed: false },
+      { search_peek_height: 240, search_peek_collapsed: true },
+    ]);
+    vi.advanceTimersByTime(300);
+    expect(saved).toHaveLength(2);
   });
 });
 

@@ -121,9 +121,10 @@
           <li><strong>Hit lines.</strong> Each matching file has an expand arrow that lists every hit on one line: the words before, the highlighted match, and the words after. PDF hits show the page number.</li>
           <li><strong>All hits.</strong> A checkbox above the results switches to one flat list, grouped under file headings. About 50 files load as you scroll, and only the rows on screen are drawn.</li>
           <li><strong>Peek.</strong> The bottom of the results shows the selected hit’s paragraph, with the term highlighted. Drag the handle to resize it, or collapse it. Up and Down move through hits and into the next file. Enter opens that hit. Escape returns to the search box.</li>
-          <li><strong>Open at the hit.</strong> The document find runs with the same options and scrolls to that match. If the surrounding words do not agree, the bookmark quote lookup finds the place. PDFs open on the hit’s page.</li>
-          <li><strong>Context length</strong> (short, medium, or long) and the All hits checkbox are saved with the app settings on this machine.</li>
+          <li><strong>Open at the hit.</strong> The document find runs with the same options and scrolls to that match. If the surrounding words do not agree, the bookmark quote lookup finds the place. A PDF hit highlights that match and scrolls it into view, including when the PDF is already open.</li>
+          <li><strong>Context length</strong> (short, medium, or long), the All hits checkbox, and the peek’s height and collapsed state are saved with the app settings on this machine.</li>
           <li><strong>Wrapped lines.</strong> A paragraph that breaks across lines in HTML, Markdown, or a PDF stays one paragraph in the peek. Two breaks (<code>&lt;br&gt;&lt;br&gt;</code> or a blank line) start a new one. When a file has more matches than the list can show, the count has a plus. A PDF page break no longer shows up as a stray symbol.</li>
+          <li><strong>PDF search no longer crashes the app.</strong> Searching several PDFs at once could stop the server; PDF text is now read one file at a time.</li>
         </ul>
       </article>
 

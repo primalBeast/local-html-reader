@@ -35,6 +35,7 @@
     type HitQuery,
     type HitSnippet,
     type NavThen,
+    type PeekSettings,
   } from './searchHits';
 
   let {
@@ -47,6 +48,10 @@
     wholeWord,
     context,
     allHits,
+    peekHeight = 160,
+    peekCollapsed = false,
+    onPeek,
+    onPeekDrag,
     loading = false,
     noRoots = false,
     searching = false,
@@ -66,6 +71,10 @@
     wholeWord: boolean;
     context: ContextLength;
     allHits: boolean;
+    peekHeight?: number;
+    peekCollapsed?: boolean;
+    onPeek?: (peek: PeekSettings, immediate: boolean) => void;
+    onPeekDrag?: (active: boolean) => void;
     loading?: boolean;
     noRoots?: boolean;
     searching?: boolean;
@@ -89,8 +98,6 @@
   let scroller = $state<HTMLDivElement | null>(null);
   let scrollTop = $state(0);
   let viewport = $state(480);
-  let peekHeight = $state(160);
-  let peekCollapsed = $state(false);
   let peekDragging = $state(false);
   let paragraphText = $state<{ before: string; match: string; after: string } | null>(null);
   let paragraphLoading = $state(false);
@@ -463,19 +470,29 @@
     onOpenHit(file, hit);
   }
 
+  function publishPeek(height: number, collapsed: boolean, immediate: boolean) {
+    onPeek?.({ search_peek_height: clampPeekHeight(height), search_peek_collapsed: collapsed }, immediate);
+  }
+
   function onPeekDown(event: PointerEvent) {
     if (peekCollapsed) return;
     event.preventDefault();
     peekDragging = true;
+    onPeekDrag?.(true);
     const startY = event.clientY;
     const startH = peekHeight;
+    const collapsed = peekCollapsed;
+    let latest = startH;
     const target = event.currentTarget as HTMLElement;
     target.setPointerCapture(event.pointerId);
     const move = (ev: PointerEvent) => {
-      peekHeight = clampPeekHeight(startH + (startY - ev.clientY));
+      latest = clampPeekHeight(startH + (startY - ev.clientY));
+      publishPeek(latest, collapsed, false);
     };
     const up = () => {
+      publishPeek(latest, collapsed, true);
       peekDragging = false;
+      onPeekDrag?.(false);
       target.removeEventListener('pointermove', move);
       target.removeEventListener('pointerup', up);
       target.removeEventListener('pointercancel', up);
@@ -483,6 +500,10 @@
     target.addEventListener('pointermove', move);
     target.addEventListener('pointerup', up);
     target.addEventListener('pointercancel', up);
+  }
+
+  function togglePeek() {
+    publishPeek(peekHeight, !peekCollapsed, true);
   }
 
   function hitLabel(file: FileRef): string {
@@ -612,7 +633,7 @@
           class="peek-collapse"
           type="button"
           aria-expanded={!peekCollapsed}
-          onclick={() => (peekCollapsed = !peekCollapsed)}
+          onclick={togglePeek}
         >{peekCollapsed ? '▸' : '▾'} Peek</button>
         {#if selectedHit}
           <span class="peek-title" title={selectedHit.file.rel}>{hitLabel(selectedHit.file)}</span>

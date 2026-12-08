@@ -123,6 +123,8 @@ export type HitSnippet = {
   match: string;
   after: string;
   page?: number;
+  /** 0-based index of this hit among hits on the same PDF page. Omitted for other files. */
+  page_index?: number;
 };
 
 export type HitsPage = {
@@ -134,6 +136,7 @@ export type HitsPage = {
 export type HitParagraph = {
   index: number;
   page?: number;
+  page_index?: number;
   paragraph: string;
   match_start: number;
   match_end: number;
@@ -151,6 +154,8 @@ export type Settings = {
   page_search_history: SearchHistoryItem[];
   search_context?: SearchContextLength;
   search_all_hits?: boolean;
+  search_peek_height?: number;
+  search_peek_collapsed?: boolean;
   window: { last_host: string; last_port: number };
 };
 

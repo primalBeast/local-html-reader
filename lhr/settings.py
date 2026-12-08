@@ -20,6 +20,10 @@ SIDEBAR_WIDTH_MAX = 1600
 SEARCH_HISTORY_MAX = 25
 SEARCH_CONTEXTS = ("short", "medium", "long")
 SEARCH_CONTEXT_DEFAULT = "medium"
+# Same range as the results peek in the UI (PEEK_MIN / PEEK_DEFAULT / PEEK_MAX).
+SEARCH_PEEK_HEIGHT_DEFAULT = 160
+SEARCH_PEEK_HEIGHT_MIN = 72
+SEARCH_PEEK_HEIGHT_MAX = 420
 
 DEFAULT_SETTINGS: dict[str, Any] = {
     "schema_version": 1,
@@ -34,6 +38,8 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "page_search_history": [],
     "search_context": SEARCH_CONTEXT_DEFAULT,
     "search_all_hits": False,
+    "search_peek_height": SEARCH_PEEK_HEIGHT_DEFAULT,
+    "search_peek_collapsed": False,
     "window": {"last_host": "127.0.0.1", "last_port": 8766},
 }
 
@@ -91,6 +97,25 @@ def normalize_search_all_hits(value: Any) -> bool:
     return value is True
 
 
+def normalize_search_peek_height(value: Any) -> int:
+    """Whole pixels. Anything that is not a number becomes the default, then clamps."""
+    if isinstance(value, bool) or value is None:
+        return SEARCH_PEEK_HEIGHT_DEFAULT
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return SEARCH_PEEK_HEIGHT_DEFAULT
+    if number != number or number in (float("inf"), float("-inf")):
+        return SEARCH_PEEK_HEIGHT_DEFAULT
+    # Half up, matching the UI's Math.round. Python round() is half to even.
+    rounded = int(number + 0.5) if number >= 0 else int(number - 0.5)
+    return max(SEARCH_PEEK_HEIGHT_MIN, min(SEARCH_PEEK_HEIGHT_MAX, rounded))
+
+
+def normalize_search_peek_collapsed(value: Any) -> bool:
+    return value is True
+
+
 def clamp_sidebar_width(value: Any) -> int:
     try:
         n = int(value)
@@ -138,6 +163,8 @@ def load_settings() -> dict[str, Any]:
     out["page_search_history"] = normalize_search_history(out.get("page_search_history"))
     out["search_context"] = normalize_search_context(out.get("search_context"))
     out["search_all_hits"] = normalize_search_all_hits(out.get("search_all_hits"))
+    out["search_peek_height"] = normalize_search_peek_height(out.get("search_peek_height"))
+    out["search_peek_collapsed"] = normalize_search_peek_collapsed(out.get("search_peek_collapsed"))
     return out
 
 
@@ -187,6 +214,10 @@ def patch_settings(updates: dict[str, Any], *, project: str | None = None) -> di
                 data["search_context"] = normalize_search_context(v)
             elif k == "search_all_hits":
                 data["search_all_hits"] = normalize_search_all_hits(v)
+            elif k == "search_peek_height":
+                data["search_peek_height"] = normalize_search_peek_height(v)
+            elif k == "search_peek_collapsed":
+                data["search_peek_collapsed"] = normalize_search_peek_collapsed(v)
             elif k in DEFAULT_SETTINGS:
                 data[k] = v
         return save_settings(data)

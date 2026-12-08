@@ -22,9 +22,9 @@ from lhr.extract import (
     clip_context,
     display_match,
     extract_search_text,
-    page_at,
     paragraph_mode,
     paragraph_span,
+    pdf_hit_places,
 )
 from lhr.paths import PathEscapeError, resolve_under_root
 
@@ -202,7 +202,8 @@ def _hit_row(
     end: int,
     radius: int,
     *,
-    with_page: bool,
+    page: int | None = None,
+    page_index: int | None = None,
 ) -> dict:
     before, after = clip_context(corpus, start, end, radius)
     row = {
@@ -211,8 +212,9 @@ def _hit_row(
         "match": display_match(corpus[start:end]),
         "after": after,
     }
-    if with_page:
-        row["page"] = page_at(corpus, start)
+    if page is not None:
+        row["page"] = page
+        row["page_index"] = 0 if page_index is None else page_index
     return row
 
 
@@ -248,10 +250,23 @@ def list_hits(
     )
     with_page = path.suffix.lower() in PDF_SUFFIXES
     page_end = min(len(spans), offset + limit)
-    hits = [
-        _hit_row(corpus, index, spans[index][0], spans[index][1], radius, with_page=with_page)
-        for index in range(offset, page_end)
-    ]
+    places = pdf_hit_places(corpus, spans[:page_end]) if with_page else []
+    hits = []
+    for index in range(offset, page_end):
+        start, end = spans[index]
+        page = places[index][0] if with_page else None
+        page_index = places[index][1] if with_page else None
+        hits.append(
+            _hit_row(
+                corpus,
+                index,
+                start,
+                end,
+                radius,
+                page=page,
+                page_index=page_index,
+            )
+        )
     return {"total": len(spans), "hits": hits, "capped": capped}
 
 
@@ -289,7 +304,9 @@ def hit_paragraph(
     )
     body: dict = {"index": index}
     if path.suffix.lower() in PDF_SUFFIXES:
-        body["page"] = page_at(corpus, start)
+        page, page_index = pdf_hit_places(corpus, spans[: index + 1])[index]
+        body["page"] = page
+        body["page_index"] = page_index
     body["paragraph"] = paragraph
     body["match_start"] = match_start
     body["match_end"] = match_end

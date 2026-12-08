@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 import time
 from io import BytesIO
 from pathlib import Path
@@ -24,6 +25,7 @@ from lhr.extract import (
     count_text_matches,
     extract_search_text,
     literal_might_match,
+    pdf_hit_places,
     query_spans,
 )
 from lhr.html_text import html_visible_text
@@ -108,6 +110,13 @@ def _assert_pdf_pages(text: str) -> None:
     assert text.count("\f", 0, one) == 0
     assert text.count("\f", 0, two) == 1
     assert text.count("\f", 0, three) == 2
+
+
+def test_pdf_hit_places_count_earlier_hits_on_the_same_page() -> None:
+    corpus = "aa X bb X cc X\fdd X ee X"
+    spans = [(match.start(), match.end()) for match in re.finditer(r"X", corpus)]
+    assert pdf_hit_places(corpus, spans) == [(1, 0), (1, 1), (1, 2), (2, 0), (2, 1)]
+    assert pdf_hit_places("", []) == []
 
 
 def test_pdf_pages_are_joined_with_form_feed(tmp_path: Path) -> None:
@@ -360,13 +369,15 @@ def test_pdf_hit_pages_and_other_formats_omit_page(client: TestClient, tmp_path:
         hit = payload["hits"][0]
         assert hit["page"] == page
         assert hit["match"] == token
-        assert set(hit) == {"index", "before", "match", "after", "page"}
+        assert hit["page_index"] == 0
+        assert set(hit) == {"index", "before", "match", "after", "page", "page_index"}
         paragraph = client.get("/api/hits/0/paragraph", params=params)
         assert paragraph.status_code == 200, paragraph.text
         para = paragraph.json()
         assert para["page"] == page
+        assert para["page_index"] == 0
         assert para["paragraph"][para["match_start"] : para["match_end"]] == token
-        assert set(para) == {"index", "page", "paragraph", "match_start", "match_end"}
+        assert set(para) == {"index", "page", "page_index", "paragraph", "match_start", "match_end"}
 
     word = client.get(
         "/api/hits",
@@ -376,13 +387,55 @@ def test_pdf_hit_pages_and_other_formats_omit_page(client: TestClient, tmp_path:
     hit = word.json()["hits"][0]
     assert hit["match"] == "DOCXUNIQUETOKEN"
     assert "page" not in hit
+    assert "page_index" not in hit
     paragraph = client.get(
         "/api/hits/0/paragraph",
         params={"root_id": root_id, "rel": "brief.docx", "q": "DOCXUNIQUETOKEN"},
     )
     assert paragraph.status_code == 200, paragraph.text
     assert "page" not in paragraph.json()
+    assert "page_index" not in paragraph.json()
     assert "DOCXUNIQUETOKEN" in paragraph.json()["paragraph"]
+
+
+def test_pdf_page_index_counts_hits_on_the_same_page(client: TestClient, tmp_path: Path) -> None:
+    """Three hits on one PDF page are page_index 0, 1, and 2. The next page starts again at 0."""
+    folder = tmp_path / "docs"
+    folder.mkdir()
+    (folder / "hits.pdf").write_bytes(
+        _pdf_streams(
+            [
+                b"BT /F1 12 Tf 20 150 Td (alpha WORD beta WORD gamma WORD) Tj ET",
+                b"BT /F1 12 Tf 20 150 Td (WORD tail) Tj ET",
+            ]
+        )
+    )
+    (folder / "note.txt").write_text("WORD in a text file\n", encoding="utf-8")
+    root_id = _add_root(client, folder)
+    params = {"root_id": root_id, "rel": "hits.pdf", "q": "WORD"}
+    body = client.get("/api/hits", params=params)
+    assert body.status_code == 200, body.text
+    hits = body.json()["hits"]
+    assert [(hit["page"], hit["page_index"], hit["match"]) for hit in hits] == [
+        (1, 0, "WORD"),
+        (1, 1, "WORD"),
+        (1, 2, "WORD"),
+        (2, 0, "WORD"),
+    ]
+    for index, page, page_index in ((2, 1, 2), (3, 2, 0)):
+        paragraph = client.get(f"/api/hits/{index}/paragraph", params=params)
+        assert paragraph.status_code == 200, paragraph.text
+        para = paragraph.json()
+        assert para["page"] == page
+        assert para["page_index"] == page_index
+        assert para["paragraph"][para["match_start"] : para["match_end"]] == "WORD"
+    text = client.get(
+        "/api/hits",
+        params={"root_id": root_id, "rel": "note.txt", "q": "WORD"},
+    )
+    assert text.status_code == 200, text.text
+    assert "page" not in text.json()["hits"][0]
+    assert "page_index" not in text.json()["hits"][0]
 
 
 def test_bad_regex_and_sandbox(client: TestClient, tmp_path: Path) -> None:

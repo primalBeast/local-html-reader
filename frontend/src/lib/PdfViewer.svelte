@@ -4,6 +4,7 @@
   import { copyImageToClipboard, copyToClipboard, selectedTextIn, wordAtPoint } from './wordAtPoint';
   import type { EventBus, PDFFindController, PDFLinkService, PDFViewer } from 'pdfjs-dist/web/pdf_viewer.mjs';
   import type { PDFDocumentProxy } from 'pdfjs-dist';
+  import { pdfFindSettled, pdfMatchTarget, pdfPageMatchesReady, type PdfFindProgress } from './pdfMatch';
   import { indexMarkY } from './sideIndex';
   import { buildToc, destTop, topFraction, readingKeyFromPages, type OutlineNode, type TocRow } from './pdfOutline';
   import {
@@ -22,11 +23,15 @@
 
   export type PdfFindFlags = { regex: boolean; matchCase: boolean; wholeWord: boolean };
   export type PdfFindLayer = 'list' | 'page';
+  /** 1-based page and the 0-based index of the hit on that page. */
+  export type PdfMatchJump = { page: number; pageIndex: number };
   export type PdfFindApi = {
-    search(layer: PdfFindLayer, query: string, flags: PdfFindFlags): void;
+    search(layer: PdfFindLayer, query: string, flags: PdfFindFlags, jump?: PdfMatchJump | null): void;
     again(layer: PdfFindLayer, previous: boolean): void;
     clear(layer: PdfFindLayer): void;
     showPage(page: number): void;
+    /** Make the match at `pageIndex` on 1-based `page` the current highlight. */
+    goToMatch(layer: PdfFindLayer, page: number, pageIndex: number): void;
   };
 
   let {
@@ -415,6 +420,18 @@
     let linkService: PDFLinkService | null = null;
     let findController: (PDFFindController & { useRegex: boolean }) | null = null;
     let FindStatePending = -1;
+    let findGen = 0;
+    let goToken = 0;
+    /** Last updatefindcontrolstate was PENDING. Match-count events have no state of their own. */
+    let controlPending = false;
+    let follow: {
+      gen: number;
+      layer: PdfFindLayer;
+      page: number;
+      pageIndex: number;
+      armed: boolean;
+      started: boolean;
+    } | null = null;
 
     function report(layer: PdfFindLayer, current: number, total: number, pending: boolean) {
       onPdfFind?.({ layer, current, total, pending });
@@ -445,25 +462,172 @@
       else findQueue.push(fn);
     }
 
+    function showPageNumber(page: number) {
+      const n = Math.max(1, Math.floor(Number(page)) || 1);
+      whenReady(() => {
+        const view = pdfViewer as (PDFViewer & {
+          currentPageNumber?: number;
+          scrollPageIntoView?: (args: { pageNumber: number }) => void;
+        }) | null;
+        if (!view) return;
+        if (typeof view.scrollPageIntoView === 'function') {
+          view.scrollPageIntoView({ pageNumber: n });
+          return;
+        }
+        view.currentPageNumber = n;
+      });
+    }
+
+    function findProgress(): PdfFindProgress {
+      const finder = findController;
+      const count = (linkService as { pagesCount?: number } | null)?.pagesCount;
+      const resume = finder?._resumePageIdx;
+      return {
+        pageMatches: finder?.pageMatches ?? null,
+        dirty: Boolean(finder?._dirtyMatch),
+        pendingPages: finder?._pendingFindMatches ?? null,
+        resumePageIdx: typeof resume === 'number' ? resume : null,
+        pageCount: typeof count === 'number' ? count : 0,
+      };
+    }
+
+    function scrollSelectedHit(pageNumber: number): boolean {
+      const root = frame;
+      if (!root) return false;
+      const pageEl = root.querySelector(`.page[data-page-number="${pageNumber}"]`);
+      const mark = pageEl?.querySelector('.highlight.selected');
+      if (!(mark instanceof HTMLElement)) return false;
+      mark.scrollIntoView({ block: 'center', inline: 'nearest' });
+      return true;
+    }
+
+    function revealSelectedHit(pageNumber: number, tries = 0) {
+      if (scrollSelectedHit(pageNumber)) return;
+      if (tries < 24) requestAnimationFrame(() => revealSelectedHit(pageNumber, tries + 1));
+    }
+
+    /**
+     * PDFFindController selects the next match in #updateMatch, which is private.
+     * Setting _selected / _offset / _scrollMatches and dispatching
+     * updatetextlayermatches is the same write that method performs, and the
+     * text layer then scrolls the .highlight.selected span into view.
+     */
+    function selectMatch(layer: PdfFindLayer, page: number, pageIndex: number): boolean {
+      const finder = findController;
+      const bus = eventBus;
+      if (!finder || !bus || activeLayer !== layer) return false;
+      const progress = findProgress();
+      if (!pdfPageMatchesReady(progress, page)) return false;
+      const target = pdfMatchTarget(progress.pageMatches, page, pageIndex);
+      if (!target) {
+        showPageNumber(page);
+        return true;
+      }
+      // _offset is declared as null in the pdfjs types. The live object stores numbers.
+      const nav = finder as unknown as {
+        selected?: { pageIdx: number; matchIdx: number };
+        _selected: { pageIdx: number; matchIdx: number };
+        _offset: { pageIdx: number | null; matchIdx: number | null; wrapped: boolean };
+        _scrollMatches: boolean;
+        _matchesCountTotal?: number;
+      };
+      const prev = nav.selected?.pageIdx ?? nav._selected?.pageIdx ?? -1;
+      nav._selected = { pageIdx: target.pageIdx, matchIdx: target.matchIdx };
+      nav._offset = { pageIdx: target.pageIdx, matchIdx: target.matchIdx, wrapped: false };
+      nav._scrollMatches = true;
+      // Scroll the page first. The highlight scroll runs after, once the text layer paints.
+      showPageNumber(page);
+      if (prev !== -1 && prev !== target.pageIdx) {
+        bus.dispatch('updatetextlayermatches', { source: finder, pageIndex: prev });
+      }
+      bus.dispatch('updatetextlayermatches', { source: finder, pageIndex: target.pageIdx });
+      const pages = finder.pageMatches ?? [];
+      let current = 0;
+      for (let i = 0; i < target.pageIdx; i += 1) current += pages[i]?.length || 0;
+      current += target.matchIdx + 1;
+      const total = nav._matchesCountTotal || current;
+      report(layer, current, Math.max(total, current), false);
+      revealSelectedHit(page);
+      return true;
+    }
+
+    function matchHeld(page: number, pageIndex: number): boolean | null {
+      const progress = findProgress();
+      if (progress.dirty || !pdfPageMatchesReady(progress, page)) return null;
+      const target = pdfMatchTarget(progress.pageMatches, page, pageIndex);
+      if (!target) return true;
+      const selected = findController?._selected;
+      return Boolean(selected && selected.pageIdx === target.pageIdx && selected.matchIdx === target.matchIdx);
+    }
+
+    function watchMatch(layer: PdfFindLayer, page: number, pageIndex: number, gen: number) {
+      const token = ++goToken;
+      const attempt = (tries: number) => {
+        if (token !== goToken || gen !== findGen) return;
+        if (selectMatch(layer, page, pageIndex)) {
+          // The find walk can still clear _selected when a queued page finishes.
+          setTimeout(() => {
+            if (token !== goToken || gen !== findGen || tries > 200) return;
+            if (matchHeld(page, pageIndex) !== true) attempt(tries + 1);
+          }, 50);
+          return;
+        }
+        if (pdfFindSettled(findProgress()) || tries > 200) {
+          showPageNumber(page);
+          return;
+        }
+        setTimeout(() => attempt(tries + 1), 100);
+      };
+      whenReady(() => attempt(0));
+    }
+
+    function jumpOf(jump: PdfMatchJump | null | undefined, layer: PdfFindLayer, gen: number) {
+      if (!jump || !Number.isInteger(jump.page) || jump.page < 1) return null;
+      if (!Number.isInteger(jump.pageIndex) || jump.pageIndex < 0) return null;
+      return { gen, layer, page: jump.page, pageIndex: jump.pageIndex, armed: false, started: false };
+    }
+
+    function maybeFollow(pending: boolean) {
+      const goal = follow;
+      if (!goal || goal.gen !== findGen) return;
+      if (pending) {
+        goal.armed = true;
+        return;
+      }
+      if (!goal.armed || goal.started) return;
+      goal.started = true;
+      watchMatch(goal.layer, goal.page, goal.pageIndex, goal.gen);
+    }
+
     const api: PdfFindApi = {
-      search(layer, query, flags) {
+      search(layer, query, flags, jump) {
         const text = query.trim();
+        const gen = ++findGen;
+        goToken += 1;
         if (!text) {
+          follow = null;
           api.clear(layer);
           return;
         }
+        follow = jumpOf(jump, layer, gen);
         saved.set(layer, { query: text, flags });
         whenReady(() => {
+          if (gen !== findGen) return;
+          controlPending = true;
           report(layer, 0, 0, true);
           runFind(layer, false, true);
         });
       },
       again(layer, previous) {
         if (!saved.get(layer)) return;
+        follow = null;
+        goToken += 1;
         whenReady(() => runFind(layer, previous, activeLayer !== layer));
       },
       clear(layer) {
         saved.delete(layer);
+        if (follow?.layer === layer) follow = null;
+        goToken += 1;
         whenReady(() => {
           if (activeLayer === layer) {
             activeLayer = null;
@@ -474,30 +638,27 @@
         });
       },
       showPage(page: number) {
-        const n = Math.max(1, Math.floor(Number(page)) || 1);
-        whenReady(() => {
-          const view = pdfViewer as (PDFViewer & {
-            currentPageNumber?: number;
-            scrollPageIntoView?: (args: { pageNumber: number }) => void;
-          }) | null;
-          if (!view) return;
-          if (typeof view.scrollPageIntoView === 'function') {
-            view.scrollPageIntoView({ pageNumber: n });
-            return;
-          }
-          view.currentPageNumber = n;
-        });
+        showPageNumber(page);
+      },
+      goToMatch(layer, page, pageIndex) {
+        follow = null;
+        watchMatch(layer, page, pageIndex, findGen);
       },
     };
     onApi?.(api);
 
-    function onFindEvent(evt: { state?: number; matchesCount?: { current?: number; total?: number } }) {
+    function onFindEvent(
+      evt: { state?: number; matchesCount?: { current?: number; total?: number } },
+      fromControl: boolean,
+    ) {
       const layer = activeLayer;
       if (!layer || !evt.matchesCount) return;
       const current = evt.matchesCount.current || 0;
       const total = evt.matchesCount.total || 0;
-      const pending = evt.state === FindStatePending;
+      const pending = fromControl ? evt.state === FindStatePending : controlPending;
+      if (fromControl) controlPending = pending;
       report(layer, current, total, pending);
+      if (layer === follow?.layer) maybeFollow(pending);
     }
 
     async function ensureEngine() {
@@ -532,9 +693,11 @@
         l10n: quietL10n as never,
       });
       links.setViewer(view);
-      bus.on('updatefindcontrolstate', onFindEvent);
+      bus.on('updatefindcontrolstate', (evt: { state?: number; matchesCount?: { current?: number; total?: number } }) => {
+        onFindEvent(evt, true);
+      });
       bus.on('updatefindmatchescount', (evt: { matchesCount?: { current?: number; total?: number } }) => {
-        onFindEvent(evt);
+        onFindEvent(evt, false);
       });
       bus.on('pagesinit', () => {
         // Apply docZoom now. A user open resets it before load; a reload of
@@ -661,6 +824,9 @@
       findReady = false;
       activeLayer = null;
       findLayer = null;
+      follow = null;
+      findGen += 1;
+      goToken += 1;
       setToc([]);
       try {
         const pdfjs = await ensureEngine();

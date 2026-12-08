@@ -1,12 +1,11 @@
 <script lang="ts">
-  import { onMount, untrack } from 'svelte';
+  import { onDestroy, onMount, untrack } from 'svelte';
   import SearchField from './lib/SearchField.svelte';
   import SearchResults from './lib/SearchResults.svelte';
   import PathContextMenu from './lib/PathContextMenu.svelte';
   import ProjectContextMenu from './lib/ProjectContextMenu.svelte';
   import { api, historyFromUnknown, searchFlagsFromUnknown, setApiProject, viewUrl, windowsFullPath, windowsRelPath, type DocumentHit, type Project, type Root, type SearchHistoryItem, type SearchWorker, type Settings, type TreeNode } from './lib/api';
-  import PdfViewer, { type PdfFindApi, type PdfFindLayer, type PdfZoomAnchor } from './lib/PdfViewer.svelte';
-  import { FIND_HIT_CAP } from './lib/findMatch';
+  import PdfViewer, { type PdfFindApi, type PdfFindLayer, type PdfMatchJump, type PdfZoomAnchor } from './lib/PdfViewer.svelte';
   import { applyFinds, reveal } from './lib/pageFind';
   import HelpDialog from './lib/HelpDialog.svelte';
   import { copyImageToClipboard, copyToClipboard, selectedTextIn, wordAtPoint } from './lib/wordAtPoint';
@@ -77,9 +76,13 @@
     locateHit,
     markContextFromElement,
     markIndexForRange,
+    createPeekSaver,
+    openFileMatchCount,
     persistSearchPanel,
+    readPeekSettings,
     readSearchPanel,
     type ContextLength,
+    type PeekSettings,
     type FileRef,
     type HitSnippet,
   } from './lib/searchHits';
@@ -596,6 +599,9 @@
   let treeSearchInput = $state<HTMLInputElement | null>(null);
   let searchContext = $state<ContextLength>('medium');
   let searchAllHits = $state(false);
+  let searchPeekHeight = $state(160);
+  let searchPeekCollapsed = $state(false);
+  let peekDragging = $state(false);
   let placeHit: {
     key: string;
     index: number;
@@ -603,7 +609,27 @@
     match: string;
     after: string;
     page: number | null;
+    /** 0-based index among PDF hits on `page`. Null for other files. */
+    pageIndex: number | null;
   } | null = null;
+  let peekInflight = 0;
+  let peekOwn = false;
+  const peekSaver = createPeekSaver((body) => {
+    peekInflight += 1;
+    peekOwn = true;
+    const sentHeight = body.search_peek_height;
+    const sentCollapsed = body.search_peek_collapsed;
+    void api
+      .patchSettings(body)
+      .catch(() => undefined)
+      .finally(() => {
+        peekInflight = Math.max(0, peekInflight - 1);
+        if (peekInflight === 0 && searchPeekHeight === sentHeight && searchPeekCollapsed === sentCollapsed) {
+          peekOwn = false;
+        }
+      });
+  });
+  onDestroy(() => peekSaver.cancel());
 
   const SIDEBAR_DEFAULT = 320;
   const SIDEBAR_MIN = 180;
@@ -768,6 +794,11 @@
     const panel = readSearchPanel(s);
     if (panel.search_context !== searchContext) searchContext = panel.search_context;
     if (panel.search_all_hits !== searchAllHits) searchAllHits = panel.search_all_hits;
+    if (!peekDragging && !peekOwn) {
+      const peek = readPeekSettings(s);
+      if (peek.search_peek_height !== searchPeekHeight) searchPeekHeight = peek.search_peek_height;
+      if (peek.search_peek_collapsed !== searchPeekCollapsed) searchPeekCollapsed = peek.search_peek_collapsed;
+    }
     const bmEpoch = Number(s.bookmarks_epoch || 0);
     if (bmEpoch !== bookmarksEpoch) {
       const first = bookmarksEpoch < 0;
@@ -811,7 +842,7 @@
   function withMatchCount(nodes: TreeNode[], rootId: string, rel: string, count: number): TreeNode[] {
     return nodes.map((node) => {
       if (node.kind === 'file' && node.root_id === rootId && node.rel === rel) {
-        return { ...node, match_count: count, capped: count >= FIND_HIT_CAP };
+        return { ...node, ...openFileMatchCount(count, node.capped) };
       }
       if (node.children) return { ...node, children: withMatchCount(node.children, rootId, rel, count) };
       return node;
@@ -970,6 +1001,9 @@
       const panel = readSearchPanel(settings);
       searchContext = panel.search_context;
       searchAllHits = panel.search_all_hits;
+      const peek = readPeekSettings(settings);
+      searchPeekHeight = peek.search_peek_height;
+      searchPeekCollapsed = peek.search_peek_collapsed;
       projectsEpoch = Number(settings.projects_epoch || 0);
       await loadProjects();
       await refreshRoots();
@@ -1759,12 +1793,28 @@
     });
   }
 
+  function setPeek(next: PeekSettings, immediate: boolean) {
+    searchPeekHeight = next.search_peek_height;
+    searchPeekCollapsed = next.search_peek_collapsed;
+    const body = { search_peek_height: searchPeekHeight, search_peek_collapsed: searchPeekCollapsed };
+    if (immediate) peekSaver.flush(body);
+    else peekSaver.drag(body);
+  }
+
+  function pdfJump(pending: NonNullable<typeof placeHit>): PdfMatchJump | null {
+    if (pending.page == null || pending.pageIndex == null) return null;
+    if (!(listQuery || '').trim()) return null;
+    return { page: pending.page, pageIndex: pending.pageIndex };
+  }
+
   function finishPlaceHit() {
     const pending = placeHit;
     if (!pending || !selected || docKey(selected) !== pending.key) return;
     if (isPdfHit(selected)) {
-      if (pending.page) pdfApi?.showPage(pending.page);
+      const jump = pdfJump(pending);
       placeHit = null;
+      if (jump) scheduleDocFind(true, 'list', jump);
+      else if (pending.page) pdfApi?.showPage(pending.page);
       return;
     }
     const doc = iframeDoc();
@@ -1813,6 +1863,7 @@
       match: hit.match,
       after: hit.after,
       page: typeof hit.page === 'number' ? hit.page : null,
+      pageIndex: typeof hit.page_index === 'number' && Number.isInteger(hit.page_index) ? hit.page_index : null,
     };
     listQuery = appliedQuery || query.trim();
     const doc: DocumentHit = {
@@ -1829,10 +1880,12 @@
       return;
     }
     if (isPdfHit(doc)) {
-      if (placeHit.page) pdfApi?.showPage(placeHit.page);
-      const flags = searchFlagKey(treeRegex, treeMatchCase, treeWholeWord);
-      if (countedListQuery !== listQuery.trim() || countedListFlags !== flags) scheduleDocFind(true, 'list');
+      // Still loading: keep placeHit so onPdfReady starts the one search that selects it.
+      if (openingKey === key && loadedKey !== key) return;
+      const jump = placeHit ? pdfJump(placeHit) : null;
       placeHit = null;
+      if (jump) scheduleDocFind(true, 'list', jump);
+      else if (typeof hit.page === 'number') pdfApi?.showPage(hit.page);
       return;
     }
     const flags = searchFlagKey(treeRegex, treeMatchCase, treeWholeWord);
@@ -2174,7 +2227,7 @@
     if (pendingIndex !== null) finishPlaceHit();
   }
 
-  function scheduleDocFind(focusList: boolean, which: 'list' | 'page' | 'both') {
+  function scheduleDocFind(focusList: boolean, which: 'list' | 'page' | 'both', pdfJumpTo: PdfMatchJump | null = null) {
     const gen = ++docFindGen;
     forgetFindCounts();
     if (which === 'list' || which === 'both') {
@@ -2193,6 +2246,17 @@
     if (isPdfHit(selected) && pdfApi) {
       const runPdf = () => {
         if (gen !== docFindGen || !pdfApi) return;
+        // A clicked hit must stay the list-search highlight. A page-box search
+        // uses the same finder and would replace it.
+        if (pdfJumpTo) {
+          if (listQuery.trim()) {
+            pdfApi.search('list', listQuery, { regex: treeRegex, matchCase: treeMatchCase, wholeWord: treeWholeWord }, pdfJumpTo);
+          } else {
+            pdfApi.showPage(pdfJumpTo.page);
+            listFinding = false;
+          }
+          return;
+        }
         if (which === 'list' || which === 'both') {
           if (listQuery.trim()) {
             pdfApi.search('list', listQuery, { regex: treeRegex, matchCase: treeMatchCase, wholeWord: treeWholeWord });
@@ -2516,6 +2580,12 @@
           void resumeReading('pdf').then(() => scheduleStatusCheck());
         });
       }
+    }
+    const jump = placingPdf ? pdfJump(placingPdf) : null;
+    if (jump) {
+      placeHit = null;
+      scheduleDocFind(true, 'list', jump);
+      return;
     }
     scheduleDocFind(Boolean(listQuery.trim()), 'both');
     if (placingPdf?.page) pdfApi?.showPage(placingPdf.page);
@@ -3034,6 +3104,10 @@
         wholeWord={treeWholeWord}
         context={searchContext}
         allHits={searchAllHits}
+        peekHeight={searchPeekHeight}
+        peekCollapsed={searchPeekCollapsed}
+        onPeek={setPeek}
+        onPeekDrag={(active) => (peekDragging = active)}
         {loading}
         noRoots={roots.filter((r) => r.enabled !== false).length === 0}
         {searching}
