@@ -10,6 +10,7 @@ import {
   fileKey,
   formatHitCount,
   filesInTree,
+  rowBefore,
   groupAllHits,
   hitAfter,
   hitFallbackAnchor,
@@ -404,5 +405,19 @@ describe('rowIndexForHit', () => {
     const rows = groupAllHits(files, states);
     expect(rowIndexForHit(rows, fileKey(files[1]), 5)).toBe(4);
     expect(rowIndexForHit(rows, fileKey(files[0]), 0)).toBe(1);
+  });
+});
+
+describe('rowBefore', () => {
+  it('keeps the tail of long text before the match so the term stays visible', () => {
+    const long = 'Alpha paragraph one mentions the quick brown fox and then some more words before ';
+    const out = rowBefore(long);
+    expect(out.startsWith('…')).toBe(true);
+    expect(out.length).toBeLessThanOrEqual(26);
+    expect(long.endsWith(out.slice(1))).toBe(true);
+  });
+  it('leaves short text alone and strips form feeds', () => {
+    expect(rowBefore('short ')).toBe('short ');
+    expect(rowBefore('page one\fpage two')).not.toContain('\f');
   });
 });

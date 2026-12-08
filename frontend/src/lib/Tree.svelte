@@ -1,6 +1,6 @@
 <script lang="ts">
   import { nodeToHit, type DocumentHit, type TreeNode } from './api';
-  import { displayHitText, formatHitCount, oneLine, type HitSnippet, type HitViewStatus } from './searchHits';
+  import { displayHitText, formatHitCount, oneLine, rowBefore, type HitSnippet, type HitViewStatus } from './searchHits';
 
   let {
     nodes,
@@ -241,7 +241,7 @@
                 title={displayHitText(`${hit.before}${hit.match}${hit.after}`)}
                 onclick={() => onOpenHit(node, hit)}
               >
-                <span class="hit-snippet">{oneLine(hit.before)}<span class="hit-match">{oneLine(hit.match)}</span>{oneLine(hit.after)}</span>
+                <span class="hit-snippet">{rowBefore(hit.before)}<span class="hit-match">{oneLine(hit.match)}</span>{oneLine(hit.after)}</span>
                 {#if hit.page != null}<span class="hit-page">{hit.page}</span>{/if}
               </button>
             {/each}

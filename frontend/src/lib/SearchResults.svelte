@@ -22,6 +22,7 @@
     nextFileCount,
     normalizeContext,
     oneLine,
+    rowBefore,
     paragraphParts,
     queryKey,
     rowIndexForHit,
@@ -417,6 +418,22 @@
     if (file && hit) choose(file, hit, focusRow);
   }
 
+  /** The hit row that has keyboard focus (Tab can focus a row without selecting it). */
+  function hitFromRow(target: EventTarget | null): { file: FileRef; hit: HitSnippet } | null {
+    if (!(target instanceof Element)) return null;
+    const key = target.closest<HTMLElement>('.hit-row')?.getAttribute('data-hit-key');
+    if (!key) return null;
+    for (const file of filesInTree(nodes)) {
+      const prefix = `${fileKey(file)}:`;
+      if (!key.startsWith(prefix)) continue;
+      const state = view.get(fileKey(file));
+      if (state?.status !== 'ready') continue;
+      const hit = state.hits.find((h) => `${prefix}${h.index}` === key);
+      if (hit) return { file, hit };
+    }
+    return null;
+  }
+
   function onHitKeydown(event: KeyboardEvent) {
     if (!isHitFocusTarget(event.target)) return;
     const action = hitKeyAction(event.key);
@@ -428,10 +445,16 @@
       return;
     }
     if (action === 'open') {
-      if (selectedHit) onOpenHit(selectedHit.file, selectedHit.hit);
+      const focused = hitFromRow(event.target);
+      if (focused) {
+        selectedHit = focused;
+        onOpenHit(focused.file, focused.hit);
+      } else if (selectedHit) onOpenHit(selectedHit.file, selectedHit.hit);
       return;
     }
     const fromPeek = event.target instanceof Element && Boolean(event.target.closest('.peek-body'));
+    const focused = hitFromRow(event.target);
+    if (focused) selectedHit = focused;
     moveHit(action === 'next' ? 1 : -1, !fromPeek);
   }
 
@@ -549,7 +572,7 @@
                 title={displayHitText(`${row.hit.before}${row.hit.match}${row.hit.after}`)}
                 onclick={() => openHit(row.file, row.hit)}
               >
-                <span class="hit-snippet">{oneLine(row.hit.before)}<span class="hit-match">{oneLine(row.hit.match)}</span>{oneLine(row.hit.after)}</span>
+                <span class="hit-snippet">{rowBefore(row.hit.before)}<span class="hit-match">{oneLine(row.hit.match)}</span>{oneLine(row.hit.after)}</span>
                 {#if row.hit.page != null}<span class="hit-page">{row.hit.page}</span>{/if}
               </button>
             {/if}

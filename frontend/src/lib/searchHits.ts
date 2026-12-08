@@ -137,6 +137,18 @@ export function oneLine(text: string): string {
   return displayHitText(text, false);
 }
 
+/** Rows are narrow: keep only the tail of the text before the match so the term stays in view. */
+export const ROW_BEFORE_CHARS = 24;
+
+export function rowBefore(before: string, max = ROW_BEFORE_CHARS): string {
+  const text = oneLine(before);
+  if (text.length <= max) return text;
+  let cut = text.length - max;
+  const space = text.indexOf(' ', cut);
+  if (space >= 0 && space - cut < 10) cut = space + 1;
+  return `…${text.slice(cut)}`;
+}
+
 /** Hit total for the results list. A capped search shows "N+". */
 export function formatHitCount(total: number, capped = false): string {
   const n = Number.isFinite(total) ? Math.max(0, Math.trunc(total)) : 0;
