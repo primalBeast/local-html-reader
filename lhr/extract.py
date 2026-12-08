@@ -57,6 +57,33 @@ def text_matches_query(
     )
 
 
+def build_query_pattern(
+    q: str,
+    use_regex: bool = False,
+    match_case: bool = False,
+    whole_word: bool = False,
+) -> re.Pattern[str] | None:
+    """Compile a search the same way counting and hit listing do.
+
+    None means the query is empty. A bad regular expression raises ``re.error``.
+    """
+    raw = (q or "").strip()
+    if not raw:
+        return None
+    flags = re.UNICODE
+    if not match_case:
+        flags |= re.IGNORECASE
+    if use_regex:
+        # Same as the right pane: "." does not cross line breaks.
+        source = _js_dot(raw)
+    else:
+        source = re.escape(raw)
+    if whole_word:
+        # Letters, digits, and underscore — same boundary as the right pane.
+        source = rf"(?<!\w)(?:{source})(?!\w)"
+    return re.compile(source, flags)
+
+
 def count_text_matches(
     text: str,
     needle: str,
@@ -66,23 +93,16 @@ def count_text_matches(
     whole_word: bool = False,
 ) -> int:
     """How many times the query occurs, using the same rules as a hit."""
-    raw = (needle or "").strip()
-    if not raw:
-        return 0
-    flags = re.UNICODE
-    if not match_case:
-        flags |= re.IGNORECASE
-    if regex:
-        # Same as the right pane: "." does not cross line breaks.
-        source = _js_dot(raw)
-    else:
-        source = re.escape(raw)
-    if whole_word:
-        # Letters, digits, and underscore — same boundary as the right pane.
-        source = rf"(?<!\w)(?:{source})(?!\w)"
     try:
-        pat = re.compile(source, flags)
+        pat = build_query_pattern(
+            needle,
+            use_regex=regex,
+            match_case=match_case,
+            whole_word=whole_word,
+        )
     except re.error:
+        return 0
+    if pat is None:
         return 0
     return count_query_matches(
         text,
@@ -148,6 +168,172 @@ def count_query_matches(
     if collapsed == text:
         return 0
     return _count_pattern(pat, collapsed)
+
+
+def _has_nonempty_match(pat: re.Pattern[str], text: str) -> bool:
+    for match in pat.finditer(text):
+        if match.end() != match.start():
+            return True
+    return False
+
+
+def query_corpus(text: str, pat: re.Pattern[str], *, regex: bool, whole_word: bool) -> str:
+    """The string hits are listed in. Same branch as ``count_query_matches``."""
+    if regex or whole_word:
+        return text
+    if _has_nonempty_match(pat, text):
+        return text
+    collapsed = _collapse_glyph_spaces(text)
+    if collapsed == text:
+        return text
+    return collapsed
+
+
+def query_spans(
+    text: str,
+    pat: re.Pattern[str],
+    *,
+    regex: bool,
+    whole_word: bool,
+) -> tuple[str, list[tuple[int, int]]]:
+    """Non-empty match spans in the same corpus, and with the same cap, as the count."""
+    corpus = query_corpus(text, pat, regex=regex, whole_word=whole_word)
+    spans: list[tuple[int, int]] = []
+    for match in pat.finditer(corpus):
+        if match.end() == match.start():
+            continue
+        spans.append((match.start(), match.end()))
+        if len(spans) >= _MATCH_CAP:
+            break
+    return corpus, spans
+
+
+# Shown match text. Longer hits keep the start and mark the cut.
+MATCH_PREVIEW_CHARS = 120
+_ELLIPSIS = "…"
+# A paragraph wider than this is cut down around the hit.
+PARAGRAPH_CHARS = 4000
+_WORD_CHAR = re.compile(r"\w", re.UNICODE)
+_PARA_BREAKS = frozenset("\n\r\f\u2028\u2029")
+
+
+def display_match(text: str) -> str:
+    """Match text for a hit row, capped at ``MATCH_PREVIEW_CHARS``."""
+    if len(text) <= MATCH_PREVIEW_CHARS:
+        return text
+    return text[: MATCH_PREVIEW_CHARS - 1] + _ELLIPSIS
+
+
+def _is_word_char(ch: str) -> bool:
+    return _WORD_CHAR.fullmatch(ch) is not None
+
+
+def _clip_before(text: str, start: int, radius: int) -> str:
+    begin = max(0, start - radius)
+    cut_mid_word = (
+        begin > 0
+        and begin < start
+        and _is_word_char(text[begin])
+        and _is_word_char(text[begin - 1])
+    )
+    if cut_mid_word:
+        i = begin
+        while i < start and _is_word_char(text[i]):
+            i += 1
+        if i < start:
+            begin = i
+    return text[begin:start]
+
+
+def _clip_after(text: str, end: int, radius: int) -> str:
+    stop = min(len(text), end + radius)
+    cut_mid_word = (
+        stop < len(text)
+        and stop > end
+        and _is_word_char(text[stop - 1])
+        and _is_word_char(text[stop])
+    )
+    if cut_mid_word:
+        i = stop
+        while i > end and _is_word_char(text[i - 1]):
+            i -= 1
+        if i > end:
+            stop = i
+    return text[end:stop]
+
+
+def clip_context(text: str, start: int, end: int, radius: int) -> tuple[str, str]:
+    """Characters on each side of a hit, pulled back to a word boundary when one was cut."""
+    return _clip_before(text, start, radius), _clip_after(text, end, radius)
+
+
+def page_at(text: str, offset: int) -> int:
+    """1-based page from form feeds inserted between PDF pages."""
+    if offset < 0:
+        offset = 0
+    if offset > len(text):
+        offset = len(text)
+    return text.count("\f", 0, offset) + 1
+
+
+def _trim_paragraph(
+    paragraph: str,
+    match_start: int,
+    match_end: int,
+    limit: int,
+) -> tuple[str, int, int]:
+    match_len = max(0, match_end - match_start)
+    if match_len >= limit:
+        return paragraph[match_start : match_start + limit], 0, limit
+    extra = limit - match_len
+    left = match_start - extra // 2
+    if left < 0:
+        left = 0
+    right = left + limit
+    if right > len(paragraph):
+        right = len(paragraph)
+        left = max(0, right - limit)
+    if left > match_start:
+        left = match_start
+    if right < match_end:
+        right = match_end
+        left = max(0, right - limit)
+    chunk = paragraph[left:right]
+    return chunk, match_start - left, match_end - left
+
+
+def paragraph_span(
+    text: str,
+    start: int,
+    end: int,
+    *,
+    limit: int = PARAGRAPH_CHARS,
+) -> tuple[str, int, int]:
+    """Text between line breaks or page breaks around ``[start, end)``.
+
+    Returns ``(paragraph, match_start, match_end)`` with an exclusive end.
+    A paragraph longer than ``limit`` is cut to that many characters around the hit.
+    """
+    if start < 0:
+        start = 0
+    if end < start:
+        end = start
+    if start > len(text):
+        start = len(text)
+    if end > len(text):
+        end = len(text)
+    left = start
+    while left > 0 and text[left - 1] not in _PARA_BREAKS:
+        left -= 1
+    right = end
+    while right < len(text) and text[right] not in _PARA_BREAKS:
+        right += 1
+    paragraph = text[left:right]
+    match_start = start - left
+    match_end = end - left
+    if len(paragraph) <= limit:
+        return paragraph, match_start, match_end
+    return _trim_paragraph(paragraph, match_start, match_end, limit)
 
 
 def _count_pattern(pat: re.Pattern[str], text: str) -> int:
@@ -272,7 +458,7 @@ def _pdf_text_pdfium(path: Path) -> str:
                     textpage.close()
             finally:
                 page.close()
-        return "\n".join(parts)
+        return "\f".join(parts)
     except Exception:
         logger.debug("PDFium extract failed for %s", path, exc_info=True)
         return ""
@@ -314,7 +500,7 @@ def _pdf_text_pypdf(path: Path) -> str:
                 return ""
             except Exception:
                 continue
-        return "\n".join(parts)
+        return "\f".join(parts)
     except Exception:
         logger.debug("PDF extract failed for %s", path, exc_info=True)
         return ""

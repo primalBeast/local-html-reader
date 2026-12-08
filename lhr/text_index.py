@@ -20,7 +20,8 @@ from pathlib import Path
 logger = logging.getLogger("lhr.text_index")
 
 # Bump when the extracted-text algorithm changes. Older cache files are rebuilt.
-INDEX_VERSION = 2
+# 3: HTML block/line breaks, and a form feed between PDF pages.
+INDEX_VERSION = 3
 
 _SAVE_QUEUE: queue.Queue[tuple[Path, str]] = queue.Queue()
 _WRITER_LOCK = threading.Lock()

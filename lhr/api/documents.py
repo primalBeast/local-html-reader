@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import json
 import mimetypes
+import re
+from pathlib import Path
 from urllib.parse import unquote
 
 from fastapi import APIRouter, HTTPException, Query
@@ -9,8 +11,21 @@ from pydantic import BaseModel
 from fastapi.responses import FileResponse, HTMLResponse, StreamingResponse
 
 from lhr import documents
-from lhr.extract import DOCX_SUFFIXES, EXTRA_SUFFIXES, HTML_SUFFIXES, MARKDOWN_SUFFIXES, PDF_SUFFIXES
-from lhr.paths import PathEscapeError
+from lhr.extract import (
+    DOCX_SUFFIXES,
+    EXTRA_SUFFIXES,
+    HTML_SUFFIXES,
+    MARKDOWN_SUFFIXES,
+    PDF_SUFFIXES,
+    build_query_pattern,
+    clip_context,
+    display_match,
+    extract_search_text,
+    page_at,
+    paragraph_span,
+    query_spans,
+)
+from lhr.paths import PathEscapeError, resolve_under_root
 
 router = APIRouter(tags=["documents"])
 
@@ -118,6 +133,148 @@ def document_tree_stream(
             "X-Accel-Buffering": "no",
         },
     )
+
+
+# Characters of context on each side of a hit. A larger limit is clamped to 200.
+_CONTEXT_RADIUS = {"short": 50, "medium": 120, "long": 250}
+_HITS_LIMIT_MAX = 200
+_HITS_LIMIT_DEFAULT = 50
+
+
+def _hits_window(offset: int, limit: int) -> tuple[int, int]:
+    if offset < 0:
+        raise HTTPException(status_code=400, detail="offset must be >= 0")
+    if limit < 1:
+        raise HTTPException(status_code=400, detail="limit must be >= 1")
+    if limit > _HITS_LIMIT_MAX:
+        limit = _HITS_LIMIT_MAX
+    return offset, limit
+
+
+def _context_radius(context: str) -> int:
+    key = (context or "").strip().lower()
+    radius = _CONTEXT_RADIUS.get(key)
+    if radius is None:
+        raise HTTPException(status_code=400, detail="context must be short, medium, or long")
+    return radius
+
+
+def _open_document(root_id: str, rel: str, project: str | None) -> tuple[Path, Path]:
+    """Sandbox root_id/rel the same way the other document routes do."""
+    try:
+        root = Path(documents.get_root(root_id, project=project)["path"]).expanduser()
+        path = resolve_under_root(root, rel)
+    except (KeyError, FileNotFoundError) as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except PathEscapeError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if not path.is_file():
+        raise HTTPException(status_code=404, detail="file not found")
+    return root, path
+
+
+def _indexed_text(path: Path, root: Path) -> str:
+    """Cached visible text, or an on-demand extract queued for the text index."""
+    from lhr.text_index import lookup_text, schedule_save
+
+    cached = lookup_text(path)
+    if cached is not None:
+        return cached
+    text = extract_search_text(path, root=root)
+    schedule_save(path, text)
+    return text
+
+
+def _compile_query(q: str, use_regex: bool, match_case: bool, whole_word: bool):
+    try:
+        return build_query_pattern(q, use_regex, match_case, whole_word)
+    except re.error as exc:
+        raise HTTPException(status_code=400, detail=f"invalid regular expression: {exc}") from exc
+
+
+def _hit_row(
+    corpus: str,
+    index: int,
+    start: int,
+    end: int,
+    radius: int,
+    *,
+    with_page: bool,
+) -> dict:
+    before, after = clip_context(corpus, start, end, radius)
+    row = {
+        "index": index,
+        "before": before,
+        "match": display_match(corpus[start:end]),
+        "after": after,
+    }
+    if with_page:
+        row["page"] = page_at(corpus, start)
+    return row
+
+
+@router.get("/api/hits")
+def list_hits(
+    root_id: str = Query(),
+    rel: str = Query(),
+    q: str = Query(default=""),
+    use_regex: bool = Query(default=False),
+    match_case: bool = Query(default=False),
+    whole_word: bool = Query(default=False),
+    context: str = Query(default="medium"),
+    offset: int = Query(default=0),
+    limit: int = Query(default=_HITS_LIMIT_DEFAULT),
+    project: str | None = Query(default=None),
+) -> dict:
+    """Hit list for one file. ``limit`` above 200 is clamped to 200."""
+    offset, limit = _hits_window(offset, limit)
+    radius = _context_radius(context)
+    root, path = _open_document(root_id, rel, project)
+    pat = _compile_query(q, use_regex, match_case, whole_word)
+    if pat is None:
+        return {"total": 0, "hits": []}
+    text = _indexed_text(path, root)
+    corpus, spans = query_spans(text, pat, regex=use_regex, whole_word=whole_word)
+    with_page = path.suffix.lower() in PDF_SUFFIXES
+    page_end = min(len(spans), offset + limit)
+    hits = [
+        _hit_row(corpus, index, spans[index][0], spans[index][1], radius, with_page=with_page)
+        for index in range(offset, page_end)
+    ]
+    return {"total": len(spans), "hits": hits}
+
+
+@router.get("/api/hits/{index}/paragraph")
+def hit_paragraph(
+    index: int,
+    root_id: str = Query(),
+    rel: str = Query(),
+    q: str = Query(default=""),
+    use_regex: bool = Query(default=False),
+    match_case: bool = Query(default=False),
+    whole_word: bool = Query(default=False),
+    project: str | None = Query(default=None),
+) -> dict:
+    """The line or paragraph around hit ``index``. 404 when ``index`` is past the end."""
+    root, path = _open_document(root_id, rel, project)
+    pat = _compile_query(q, use_regex, match_case, whole_word)
+    if pat is None or index < 0:
+        raise HTTPException(status_code=404, detail="hit not found")
+    text = _indexed_text(path, root)
+    corpus, spans = query_spans(text, pat, regex=use_regex, whole_word=whole_word)
+    if index >= len(spans):
+        raise HTTPException(status_code=404, detail="hit not found")
+    start, end = spans[index]
+    paragraph, match_start, match_end = paragraph_span(corpus, start, end)
+    body: dict = {"index": index}
+    if path.suffix.lower() in PDF_SUFFIXES:
+        body["page"] = page_at(corpus, start)
+    body["paragraph"] = paragraph
+    body["match_start"] = match_start
+    body["match_end"] = match_end
+    return body
 
 
 class LaunchBody(BaseModel):

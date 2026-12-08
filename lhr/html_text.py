@@ -24,6 +24,58 @@ VOID_TAGS = frozenset(
         "wbr",
     }
 )
+# Block boxes and table structure. A line break here keeps adjacent blocks from
+# gluing ("ab") and gives hit context a paragraph boundary.
+BLOCK_TAGS = frozenset(
+    {
+        "address",
+        "article",
+        "aside",
+        "blockquote",
+        "caption",
+        "center",
+        "colgroup",
+        "dd",
+        "details",
+        "dialog",
+        "dir",
+        "div",
+        "dl",
+        "dt",
+        "fieldset",
+        "figcaption",
+        "figure",
+        "footer",
+        "form",
+        "h1",
+        "h2",
+        "h3",
+        "h4",
+        "h5",
+        "h6",
+        "header",
+        "hgroup",
+        "li",
+        "main",
+        "menu",
+        "nav",
+        "ol",
+        "p",
+        "pre",
+        "search",
+        "section",
+        "summary",
+        "table",
+        "tbody",
+        "td",
+        "tfoot",
+        "th",
+        "thead",
+        "tr",
+        "ul",
+    }
+)
+_BREAK_TAGS = frozenset({"br", "hr"})
 
 
 def _is_inert_hidden(tag: str, attrs: list[tuple[str, str | None]]) -> bool:
@@ -56,6 +108,21 @@ class VisibleTextParser(HTMLParser):
                 del self._stack[i:]
                 return
 
+    def _ends_with_break(self) -> bool:
+        """True when there is no content yet, or the buffer already ends on a new line."""
+        for chunk in reversed(self.chunks):
+            stripped = chunk.rstrip(" \t")
+            if not stripped:
+                continue
+            return stripped.endswith("\n")
+        return True
+
+    def _break(self) -> None:
+        """One line break. Nested blocks and repeated <br> do not stack blank lines."""
+        if self._blocked() or self._ends_with_break():
+            return
+        self.chunks.append("\n")
+
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         tag = tag.lower()
         # Browsers close <head> when body content starts. Without this, an
@@ -63,7 +130,11 @@ class VisibleTextParser(HTMLParser):
         if self._in_head() and tag not in HEAD_CHILD_TAGS and tag not in {"html", "head"}:
             self._pop_tag("head")
         if tag in VOID_TAGS:
+            if tag in _BREAK_TAGS:
+                self._break()
             return
+        if tag in BLOCK_TAGS:
+            self._break()
         skip = tag in SKIP_TAGS
         hid = _is_inert_hidden(tag, attrs)
         self._stack.append((tag, skip, hid))
@@ -73,10 +144,14 @@ class VisibleTextParser(HTMLParser):
         for i in range(len(self._stack) - 1, -1, -1):
             if self._stack[i][0] == tag:
                 del self._stack[i:]
-                return
+                break
+        if tag in BLOCK_TAGS:
+            self._break()
 
     def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
-        return
+        tag = tag.lower()
+        if tag in _BREAK_TAGS or tag in BLOCK_TAGS:
+            self._break()
 
     def handle_data(self, data: str) -> None:
         if data and not self._blocked():
@@ -86,12 +161,32 @@ class VisibleTextParser(HTMLParser):
         return
 
 
+def _normalize_breaks(text: str) -> str:
+    """At most one blank line. Whitespace-only lines count as blank."""
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
+    lines = text.split("\n")
+    cleaned: list[str] = []
+    blank_run = 0
+    for line in lines:
+        if not line.strip(" \t"):
+            blank_run += 1
+            if blank_run <= 1:
+                cleaned.append("")
+            continue
+        blank_run = 0
+        cleaned.append(line)
+    return "\n".join(cleaned)
+
+
 def html_visible_text(raw: str, html_path: object | None = None, root: object | None = None) -> str:
-    """Body text including collapsed/disclosure sections; not scripts, tags, or comments."""
+    """Body text including collapsed/disclosure sections; not scripts, tags, or comments.
+
+    Block tags and <br> insert a line break so adjacent blocks stay apart.
+    """
     parser = VisibleTextParser()
     try:
         parser.feed(raw)
         parser.close()
     except Exception:
         return ""
-    return "".join(parser.chunks)
+    return _normalize_breaks("".join(parser.chunks))
