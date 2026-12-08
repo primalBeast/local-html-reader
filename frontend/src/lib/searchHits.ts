@@ -21,6 +21,8 @@ export type ContextLength = SearchContextLength;
 
 export const FILES_PER_PAGE = 50;
 export const HIT_PAGE_LIMIT = 200;
+/** Hits drawn per file in the tree and in All hits. Further matches stay in the file. */
+export const PANEL_HIT_CAP = 200;
 export const ROW_HEIGHT = 28;
 export const VIRTUAL_OVERSCAN = 8;
 export const PEEK_DEFAULT = 160;
@@ -28,7 +30,7 @@ export const PEEK_MIN = 72;
 export const PEEK_MAX = 420;
 
 const CONTEXT_AGREE = 12;
-const HIT_FOCUS = '.hit-list, .hit-row, .peek-body';
+const HIT_FOCUS = '.hit-list, .hit-row, .hits-more, .peek-body';
 const HIT_IGNORE = '.peek-collapse, .peek-resize, .hits-toggle, .context-select, .all-hits-toggle';
 
 export type FileRef = {
@@ -52,6 +54,7 @@ export type HitViewStatus = 'idle' | 'loading' | 'partial' | 'ready' | 'error';
 export type FlatRow =
   | { kind: 'head'; key: string; file: FileRef }
   | { kind: 'hit'; key: string; file: FileRef; hit: HitSnippet }
+  | { kind: 'more'; key: string; file: FileRef; label: string }
   | { kind: 'loading'; key: string; file: FileRef }
   | { kind: 'error'; key: string; file: FileRef };
 
@@ -167,15 +170,48 @@ export function openFileMatchCount(
   return { match_count, capped: serverCapped === true };
 }
 
+/** Hits the panel lists for one file. Never more than {@link PANEL_HIT_CAP}. */
+export function panelHits(hits: readonly HitSnippet[], cap = PANEL_HIT_CAP): HitSnippet[] {
+  const limit = Number.isFinite(cap) ? Math.max(0, Math.trunc(cap)) : PANEL_HIT_CAP;
+  return hits.length > limit ? hits.slice(0, limit) : hits.slice();
+}
+
+/** How many matches are past the panel cap. Zero when the file fits. */
+export function remainingHitCount(total: number, cap = PANEL_HIT_CAP): number {
+  const n = Number.isFinite(total) ? Math.max(0, Math.trunc(total)) : 0;
+  const limit = Number.isFinite(cap) ? Math.max(0, Math.trunc(cap)) : PANEL_HIT_CAP;
+  return Math.max(0, n - limit);
+}
+
+/**
+ * Note under a capped file. N is total − 200. A server `capped` count is written N+.
+ * Null when every match already fits in the panel.
+ */
+export function remainingHitsLabel(total: number, serverCapped = false, cap = PANEL_HIT_CAP): string | null {
+  const n = remainingHitCount(total, cap);
+  if (n <= 0) return null;
+  return `Open the file to see the remaining ${formatHitCount(n, serverCapped)}`;
+}
+
+/** True once the panel has every hit, or the 200 it is willing to show. */
+export function hitsFillPanel(
+  state: { hits: readonly unknown[]; total: number },
+  cap = PANEL_HIT_CAP,
+): boolean {
+  const limit = Number.isFinite(cap) ? Math.max(0, Math.trunc(cap)) : PANEL_HIT_CAP;
+  const total = Number.isFinite(state.total) ? state.total : state.hits.length;
+  return state.hits.length >= total || state.hits.length >= limit;
+}
+
 export function hitViewStatus(state: FileHitState | null | undefined): HitViewStatus {
   if (!state) return 'idle';
   if (state.status === 'loading') return 'loading';
   if (state.status === 'error') return 'error';
-  if (state.hits.length < state.total) return 'partial';
+  if (!hitsFillPanel(state)) return 'partial';
   return 'ready';
 }
 
-/** All-hits rows: a file heading, then its hits, a loading row, or an error. */
+/** All-hits rows: a file heading, then its hits (at most 200), a note, a loading row, or an error. */
 export function groupAllHits(files: FileRef[], states: ReadonlyMap<string, FileHitState>): FlatRow[] {
   const rows: FlatRow[] = [];
   for (const file of files) {
@@ -191,10 +227,15 @@ export function groupAllHits(files: FileRef[], states: ReadonlyMap<string, FileH
       rows.push({ kind: 'error', key: `error:${key}`, file });
       continue;
     }
-    for (const hit of state.hits) {
+    for (const hit of panelHits(state.hits)) {
       rows.push({ kind: 'hit', key: `hit:${key}:${hit.index}`, file, hit });
     }
-    if (status === 'partial') rows.push({ kind: 'loading', key: `loading:${key}:more`, file });
+    if (status === 'partial') {
+      rows.push({ kind: 'loading', key: `loading:${key}:more`, file });
+      continue;
+    }
+    const label = remainingHitsLabel(state.total, state.capped === true);
+    if (label) rows.push({ kind: 'more', key: `more:${key}`, file, label });
   }
   return rows;
 }
@@ -238,6 +279,12 @@ export function hitAfter(hits: HitSnippet[], afterIndex: number, then: NavThen):
  * Move one hit up or down. `hitsFor` returns null when that file's hits are not loaded,
  * or the hits loaded so far. `isComplete` is false while later pages are still in flight;
  * stepping off the end of an incomplete file waits on that file instead of skipping ahead.
+ *
+ * Only the first {@link PANEL_HIT_CAP} hits are visited. A file that already has that
+ * many is complete for the arrows, so Down from hit 200 goes to the next file and Up
+ * returns to hit 200. The "remaining" note is not a hit, so arrows never land on it.
+ * `fromNote` is set when that note itself has focus: Up lands on hit 200, Down steps
+ * off it to the next file.
  */
 export function stepHit(
   files: FileRef[],
@@ -245,60 +292,102 @@ export function stepHit(
   delta: 1 | -1,
   hitsFor: (file: FileRef) => HitSnippet[] | null,
   isComplete: (file: FileRef) => boolean = () => true,
+  fromNote = false,
 ): NavStep {
-  if (!files.length) return { type: 'stay', cursor };
+  const shown = (file: FileRef): HitSnippet[] | null => {
+    const hits = hitsFor(file);
+    if (!hits) return null;
+    return panelHits(hits);
+  };
+  const done = (file: FileRef): boolean => {
+    const hits = hitsFor(file);
+    if (hits && hits.length >= PANEL_HIT_CAP) return true;
+    return isComplete(file);
+  };
+
+  let current = cursor;
+  if (fromNote && current) {
+    const noteKey = current.fileKey;
+    const file = files.find((item) => fileKey(item) === noteKey);
+    const hits = file ? shown(file) : null;
+    if (hits && hits.length) {
+      const last = hits[hits.length - 1];
+      if (delta < 0) return { type: 'move', cursor: { fileKey: noteKey, index: last.index } };
+      current = { fileKey: noteKey, index: last.index };
+    }
+  }
+
+  if (!files.length) return { type: 'stay', cursor: current };
 
   const walk = (start: number, then: 'first' | 'last'): NavStep => {
     for (let i = start; i >= 0 && i < files.length; i += delta) {
-      const hits = hitsFor(files[i]);
-      if (!hits || (!hits.length && !isComplete(files[i]))) {
+      const hits = shown(files[i]);
+      if (!hits || (!hits.length && !done(files[i]))) {
         return { type: 'load', fileKey: fileKey(files[i]), file: files[i], then };
       }
       if (!hits.length) continue;
       const hit = then === 'first' ? hits[0] : hits[hits.length - 1];
       return { type: 'move', cursor: { fileKey: fileKey(files[i]), index: hit.index } };
     }
-    return { type: 'stay', cursor };
+    return { type: 'stay', cursor: current };
   };
 
-  if (!cursor) return walk(delta > 0 ? 0 : files.length - 1, delta > 0 ? 'first' : 'last');
+  if (!current) return walk(delta > 0 ? 0 : files.length - 1, delta > 0 ? 'first' : 'last');
 
-  const fileIdx = files.findIndex((file) => fileKey(file) === cursor.fileKey);
+  const fileIdx = files.findIndex((file) => fileKey(file) === current.fileKey);
   if (fileIdx < 0) return walk(delta > 0 ? 0 : files.length - 1, delta > 0 ? 'first' : 'last');
 
-  const hits = hitsFor(files[fileIdx]);
+  const hits = shown(files[fileIdx]);
   if (!hits) {
     return {
       type: 'load',
-      fileKey: cursor.fileKey,
+      fileKey: current.fileKey,
       file: files[fileIdx],
       then: delta > 0 ? 'first' : 'last',
     };
   }
-  const at = hits.findIndex((hit) => hit.index === cursor.index);
+  const at = hits.findIndex((hit) => hit.index === current.index);
   if (at >= 0) {
     const nextAt = at + delta;
     if (nextAt >= 0 && nextAt < hits.length) {
-      return { type: 'move', cursor: { fileKey: cursor.fileKey, index: hits[nextAt].index } };
+      return { type: 'move', cursor: { fileKey: current.fileKey, index: hits[nextAt].index } };
     }
-    if (delta > 0 && nextAt >= hits.length && !isComplete(files[fileIdx])) {
+    if (delta > 0 && nextAt >= hits.length && !done(files[fileIdx])) {
       return {
         type: 'load',
-        fileKey: cursor.fileKey,
+        fileKey: current.fileKey,
         file: files[fileIdx],
         then: 'after',
-        afterIndex: cursor.index,
+        afterIndex: current.index,
       };
     }
-  } else if (!isComplete(files[fileIdx])) {
+  } else if (!done(files[fileIdx])) {
     return {
       type: 'load',
-      fileKey: cursor.fileKey,
+      fileKey: current.fileKey,
       file: files[fileIdx],
       then: delta > 0 ? 'first' : 'last',
     };
   }
   return walk(fileIdx + delta, delta > 0 ? 'first' : 'last');
+}
+
+export type HitActivate = 'open-hit' | 'open-file' | 'move-prev' | 'move-next' | 'escape' | 'ignore';
+
+/** Enter on the remaining-hits note opens the file. Enter on a hit opens that hit. */
+export function hitActivation(action: HitKeyAction, onNote: boolean): HitActivate {
+  switch (action) {
+    case 'prev':
+      return 'move-prev';
+    case 'next':
+      return 'move-next';
+    case 'open':
+      return onNote ? 'open-file' : 'open-hit';
+    case 'escape':
+      return 'escape';
+    default:
+      return 'ignore';
+  }
 }
 
 export type HitKeyAction = 'prev' | 'next' | 'open' | 'escape' | 'ignore';
@@ -388,7 +477,10 @@ export async function acceptHits<T>(
   }
 }
 
-/** Page through /api/hits until `total` is in hand. `onPage` sees each accumulated page. */
+/**
+ * Page through /api/hits until the panel cap or `total` is in hand.
+ * Does not request a page past {@link PANEL_HIT_CAP} hits. `onPage` sees each accumulated page.
+ */
 export async function collectHits(
   loadPage: (offset: number, limit: number) => Promise<HitsPage>,
   onPage: (hits: HitSnippet[], total: number, capped: boolean) => void,
@@ -398,9 +490,10 @@ export async function collectHits(
   let total = Number.POSITIVE_INFINITY;
   let capped = false;
   let offset = 0;
-  while (offset < total) {
+  while (offset < total && all.length < PANEL_HIT_CAP) {
     if (signal?.aborted) return;
-    const page = await loadPage(offset, HIT_PAGE_LIMIT);
+    const limit = Math.min(HIT_PAGE_LIMIT, PANEL_HIT_CAP - all.length);
+    const page = await loadPage(offset, limit);
     if (signal?.aborted) return;
     total = Number.isFinite(page.total) ? page.total : all.length + page.hits.length;
     capped = page.capped === true;
@@ -408,10 +501,11 @@ export async function collectHits(
       onPage(all.slice(), total, capped);
       return;
     }
-    all.push(...page.hits);
+    const room = PANEL_HIT_CAP - all.length;
+    all.push(...page.hits.slice(0, room));
     onPage(all.slice(), total, capped);
     offset = all.length;
-    if (all.length >= total) return;
+    if (all.length >= total || all.length >= PANEL_HIT_CAP) return;
   }
 }
 

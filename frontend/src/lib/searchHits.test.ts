@@ -3,15 +3,22 @@ import { findQuote } from './anchor';
 import type { TreeNode } from './api';
 import {
   FILES_PER_PAGE,
+  PANEL_HIT_CAP,
   HitSession,
   acceptHits,
+  collectHits,
   contextsAgree,
   displayHitText,
   fileKey,
   createPeekSaver,
   formatHitCount,
   filesInTree,
+  hitActivation,
+  hitsFillPanel,
   openFileMatchCount,
+  panelHits,
+  remainingHitCount,
+  remainingHitsLabel,
   rowBefore,
   groupAllHits,
   hitAfter,
@@ -272,6 +279,7 @@ describe('hit keys', () => {
   it('handles keys only when focus is in the hit list or peek body', () => {
     expect(isHitFocusTarget(closestStub('hit-row'))).toBe(true);
     expect(isHitFocusTarget(closestStub('hit-list'))).toBe(true);
+    expect(isHitFocusTarget(closestStub('hits-more'))).toBe(true);
     expect(isHitFocusTarget(closestStub('peek-body'))).toBe(true);
     expect(isHitFocusTarget(closestStub('peek-collapse'))).toBe(false);
     expect(isHitFocusTarget(closestStub('peek-resize'))).toBe(false);
@@ -374,6 +382,159 @@ describe('locateHit', () => {
       true,
     );
     expect(contextsAgree({ before: 'and alpha ', after: ' gamma' }, { before: 'alpha ', after: ' beta' })).toBe(false);
+  });
+});
+
+describe('panel hit cap', () => {
+  const files = [file('a.html', 'a'), file('b.html', 'b')];
+
+  function many(count: number): HitSnippet[] {
+    return Array.from({ length: count }, (_, index) => snip(index));
+  }
+
+  it('slices to the first 200 and computes the remaining count', () => {
+    expect(PANEL_HIT_CAP).toBe(200);
+    const hits = many(250);
+    const shown = panelHits(hits);
+    expect(shown).toHaveLength(200);
+    expect(shown[0].index).toBe(0);
+    expect(shown[199].index).toBe(199);
+    expect(shown.some((hit) => hit.index >= 200)).toBe(false);
+    expect(panelHits(many(40))).toHaveLength(40);
+    expect(remainingHitCount(32000)).toBe(31800);
+    expect(remainingHitCount(500)).toBe(300);
+    expect(remainingHitCount(201)).toBe(1);
+    expect(remainingHitCount(200)).toBe(0);
+    expect(remainingHitCount(0)).toBe(0);
+    expect(hitsFillPanel({ hits: many(200), total: 32000 })).toBe(true);
+    expect(hitsFillPanel({ hits: many(12), total: 12 })).toBe(true);
+    expect(hitsFillPanel({ hits: many(12), total: 40 })).toBe(false);
+  });
+
+  it('words the note as remaining N, and N+ when the server count is capped', () => {
+    expect(remainingHitsLabel(32000, true)).toBe('Open the file to see the remaining 31800+');
+    expect(remainingHitsLabel(500, false)).toBe('Open the file to see the remaining 300');
+    expect(remainingHitsLabel(201, true)).toBe('Open the file to see the remaining 1+');
+    expect(remainingHitsLabel(200, false)).toBeNull();
+    expect(remainingHitsLabel(200, true)).toBeNull();
+    expect(remainingHitsLabel(0, false)).toBeNull();
+  });
+
+  it('adds one note row per over-cap file in the all-hits list', () => {
+    const states = new Map<string, FileHitState>([
+      [fileKey(files[0]), { status: 'ready', total: 32000, hits: many(240), capped: true }],
+      [fileKey(files[1]), { status: 'ready', total: 3, hits: [snip(0), snip(1), snip(2)] }],
+    ]);
+    const rows = groupAllHits(files, states);
+    const hitsA = rows.filter((row) => row.kind === 'hit' && row.file.rel === 'a.html');
+    expect(hitsA).toHaveLength(200);
+    expect(hitsA[199]).toMatchObject({ kind: 'hit', hit: { index: 199 } });
+    const notes = rows.filter((row) => row.kind === 'more');
+    expect(notes).toHaveLength(1);
+    expect(notes[0]).toMatchObject({
+      kind: 'more',
+      file: { rel: 'a.html' },
+      label: 'Open the file to see the remaining 31800+',
+    });
+    const noteAt = rows.findIndex((row) => row.kind === 'more');
+    expect(rows[noteAt - 1]).toMatchObject({ kind: 'hit', hit: { index: 199 } });
+    expect(rows[noteAt + 1]).toMatchObject({ kind: 'head', file: { rel: 'b.html' } });
+    expect(rows.filter((row) => row.kind === 'hit' && row.file.rel === 'b.html')).toHaveLength(3);
+    expect(rowIndexForHit(rows, fileKey(files[1]), 0)).toBe(noteAt + 2);
+  });
+
+  it('moves Down from hit 200 to the next file and Up back, skipping the note', () => {
+    const loaded = new Map<string, HitSnippet[]>([
+      [fileKey(files[0]), many(250)],
+      [fileKey(files[1]), [snip(0), snip(4)]],
+    ]);
+    const hitsFor = (item: FileRef) => loaded.get(fileKey(item)) ?? null;
+    const rows = groupAllHits(files, new Map([
+      [fileKey(files[0]), { status: 'ready', total: 250, hits: many(250) }],
+      [fileKey(files[1]), { status: 'ready', total: 2, hits: [snip(0), snip(4)] }],
+    ]));
+    const noteAt = rows.findIndex((row) => row.kind === 'more');
+    const from = rowIndexForHit(rows, fileKey(files[0]), 199);
+    const to = rowIndexForHit(rows, fileKey(files[1]), 0);
+    expect(from).toBeGreaterThanOrEqual(0);
+    expect(noteAt).toBe(from + 1);
+    expect(to).toBeGreaterThan(noteAt);
+
+    const down = stepHit(files, { fileKey: fileKey(files[0]), index: 199 }, 1, hitsFor, () => false);
+    expect(down).toEqual({ type: 'move', cursor: { fileKey: fileKey(files[1]), index: 0 } });
+    const up = stepHit(files, { fileKey: fileKey(files[1]), index: 0 }, -1, hitsFor);
+    expect(up).toEqual({ type: 'move', cursor: { fileKey: fileKey(files[0]), index: 199 } });
+
+    const downFromNote = stepHit(files, { fileKey: fileKey(files[0]), index: -1 }, 1, hitsFor, () => true, true);
+    const upFromNote = stepHit(files, { fileKey: fileKey(files[0]), index: -1 }, -1, hitsFor, () => true, true);
+    expect(downFromNote).toEqual({ type: 'move', cursor: { fileKey: fileKey(files[1]), index: 0 } });
+    expect(upFromNote).toEqual({ type: 'move', cursor: { fileKey: fileKey(files[0]), index: 199 } });
+    for (const step of [down, up, downFromNote, upFromNote]) {
+      expect(step.type).toBe('move');
+      if (step.type !== 'move') continue;
+      const landed = rows.find(
+        (row) => row.kind === 'hit' && fileKey(row.file) === step.cursor.fileKey && row.hit.index === step.cursor.index,
+      );
+      expect(landed?.kind).toBe('hit');
+    }
+
+    expect(hitActivation('open', true)).toBe('open-file');
+    expect(hitActivation('open', false)).toBe('open-hit');
+    expect(hitActivation('next', true)).toBe('move-next');
+    expect(hitActivation('prev', true)).toBe('move-prev');
+  });
+
+  it('stops requesting hit pages once 200 hits are in hand', async () => {
+    const calls: Array<{ offset: number; limit: number }> = [];
+    const pages: HitSnippet[][] = [];
+    await collectHits(async (offset, limit) => {
+      calls.push({ offset, limit });
+      expect(offset).toBeLessThan(PANEL_HIT_CAP);
+      expect(limit).toBeLessThanOrEqual(PANEL_HIT_CAP - offset);
+      const page = many(80).map((hit, i) => snip(offset + i));
+      return { total: 5000, hits: page.slice(0, limit), capped: false };
+    }, (hits) => {
+      pages.push(hits.map((hit) => snip(hit.index)));
+    });
+    expect(calls).toEqual([
+      { offset: 0, limit: 200 },
+      { offset: 80, limit: 120 },
+      { offset: 160, limit: 40 },
+    ]);
+    const lastPage = pages.at(-1);
+    expect(lastPage).toHaveLength(200);
+    expect(lastPage?.[199]?.index).toBe(199);
+    expect(calls.some((call) => call.offset >= 200)).toBe(false);
+  });
+
+  it('a 450-hit file gives 200 rows plus the note', async () => {
+    const store = Array.from({ length: 450 }, (_, i) => ({ index: i, before: '', match: 'lantern', after: '' }));
+    let last: { hits: unknown[]; total: number; capped: boolean } | null = null;
+    await collectHits(
+      async (offset, limit) => ({ total: 450, hits: store.slice(offset, offset + limit) as never, capped: false }),
+      (hits, total, capped) => {
+        last = { hits, total, capped };
+      },
+    );
+    expect(last!.hits).toHaveLength(200);
+    expect(remainingHitsLabel(last!.total, last!.capped)).toBe('Open the file to see the remaining 250');
+  });
+
+  it('keeps a short file on one page and preserves a capped total', async () => {
+    const calls: number[] = [];
+    let last: { total: number; count: number; capped: boolean } | null = null;
+    await collectHits(
+      async (offset, limit) => {
+        calls.push(offset);
+        expect(limit).toBeLessThanOrEqual(200);
+        return { total: 32000, hits: many(200), capped: true };
+      },
+      (hits, total, capped) => {
+        last = { total, count: hits.length, capped };
+      },
+    );
+    expect(calls).toEqual([0]);
+    expect(last).toEqual({ total: 32000, count: 200, capped: true });
   });
 });
 

@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onDestroy, untrack } from 'svelte';
-  import { api, type DocumentHit, type TreeNode } from './api';
+  import { api, nodeToHit, type DocumentHit, type TreeNode } from './api';
   import Tree from './Tree.svelte';
   import {
     FILES_PER_PAGE,
@@ -14,14 +14,18 @@
     filesInTree,
     formatHitCount,
     groupAllHits,
+    hitActivation,
     hitAfter,
     hitKeyAction,
     hitViewStatus,
+    hitsFillPanel,
     isAbortError,
     isHitFocusTarget,
     nextFileCount,
     normalizeContext,
     oneLine,
+    panelHits,
+    remainingHitsLabel,
     rowBefore,
     paragraphParts,
     queryKey,
@@ -162,7 +166,7 @@
             if (!session.current(generation)) return;
             const state: FileHitState = { status: 'ready', total, hits, capped };
             view.set(key, state);
-            if (hits.length >= total) readyCache.set(cacheKey, state);
+            if (hitsFillPanel(state)) readyCache.set(cacheKey, state);
             bump();
           },
           signal,
@@ -325,7 +329,14 @@
   function hitsOf(node: TreeNode): HitSnippet[] {
     void viewRev;
     const state = view.get(fileKey(node));
-    return state?.status === 'ready' ? state.hits : [];
+    return state?.status === 'ready' ? panelHits(state.hits) : [];
+  }
+
+  function moreLabelOf(node: TreeNode): string | null {
+    void viewRev;
+    const state = view.get(fileKey(node));
+    if (!state || state.status !== 'ready' || !hitsFillPanel(state)) return null;
+    return remainingHitsLabel(state.total, state.capped === true);
   }
 
   function statusOf(node: TreeNode) {
@@ -375,8 +386,8 @@
       pendingCursor = null;
       return;
     }
-    if (state.hits.length < state.total) return;
-    const hit = hitAfter(state.hits, want.afterIndex ?? -1, want.then);
+    if (!hitsFillPanel(state)) return;
+    const hit = hitAfter(panelHits(state.hits), want.afterIndex ?? -1, want.then);
     const list = filesInTree(nodes);
     const file = list.find((item) => fileKey(item) === want.fileKey);
     pendingCursor = null;
@@ -385,15 +396,19 @@
       return;
     }
     if (!file) return;
-    const last = state.hits[state.hits.length - 1];
+    const last = panelHits(state.hits).at(-1);
     if (!last) return;
     selectedHit = { file, hit: last };
     moveHit(want.then === 'last' ? -1 : 1, want.focusRow);
   }
 
-  function moveHit(delta: 1 | -1, focusRow: boolean) {
+  function moveHit(delta: 1 | -1, focusRow: boolean, noteKey: string | null = null) {
     const list = filesInTree(nodes);
-    const cursor = selectedHit ? { fileKey: fileKey(selectedHit.file), index: selectedHit.hit.index } : null;
+    const cursor = noteKey
+      ? { fileKey: noteKey, index: -1 }
+      : selectedHit
+        ? { fileKey: fileKey(selectedHit.file), index: selectedHit.hit.index }
+        : null;
     const step = stepHit(
       list,
       cursor,
@@ -405,8 +420,9 @@
       },
       (item) => {
         const state = view.get(fileKey(item));
-        return !!state && state.status === 'ready' && state.hits.length >= state.total;
+        return !!state && state.status === 'ready' && hitsFillPanel(state);
       },
+      noteKey != null,
     );
     if (step.type === 'stay') return;
     if (step.type === 'load') {
@@ -441,17 +457,41 @@
     return null;
   }
 
+  function noteFile(target: EventTarget | null): FileRef | null {
+    if (!(target instanceof Element)) return null;
+    const key = target.closest<HTMLElement>('.hits-more')?.getAttribute('data-more-key');
+    if (!key) return null;
+    return filesInTree(nodes).find((file) => fileKey(file) === key) ?? null;
+  }
+
+  function openFilePlain(file: FileRef) {
+    onOpen({
+      root_id: file.root_id,
+      root_path: file.root_path,
+      rel: file.rel,
+      name: file.name,
+      size: file.size ?? 0,
+      mtime: file.mtime ?? 0,
+    });
+  }
+
   function onHitKeydown(event: KeyboardEvent) {
     if (!isHitFocusTarget(event.target)) return;
     const action = hitKeyAction(event.key);
     if (action === 'ignore') return;
+    const note = noteFile(event.target);
+    const activation = hitActivation(action, note != null);
     event.preventDefault();
     event.stopPropagation();
-    if (action === 'escape') {
+    if (activation === 'escape') {
       focusSearch();
       return;
     }
-    if (action === 'open') {
+    if (activation === 'open-file') {
+      if (note) openFilePlain(note);
+      return;
+    }
+    if (activation === 'open-hit') {
       const focused = hitFromRow(event.target);
       if (focused) {
         selectedHit = focused;
@@ -460,9 +500,13 @@
       return;
     }
     const fromPeek = event.target instanceof Element && Boolean(event.target.closest('.peek-body'));
+    if (note) {
+      moveHit(activation === 'move-next' ? 1 : -1, !fromPeek, fileKey(note));
+      return;
+    }
     const focused = hitFromRow(event.target);
     if (focused) selectedHit = focused;
-    moveHit(action === 'next' ? 1 : -1, !fromPeek);
+    moveHit(activation === 'move-next' ? 1 : -1, !fromPeek);
   }
 
   function openHit(file: FileRef, hit: HitSnippet) {
@@ -583,6 +627,15 @@
               <div class="hits-loading" style={`height: ${ROW_HEIGHT}px`} role="status">Loading hits…</div>
             {:else if row.kind === 'error'}
               <div class="hits-error" style={`height: ${ROW_HEIGHT}px`}>Couldn't load hits.</div>
+            {:else if row.kind === 'more'}
+              <button
+                type="button"
+                class="hits-more"
+                style={`height: ${ROW_HEIGHT}px`}
+                data-more-key={fileKey(row.file)}
+                title={row.label}
+                onclick={() => openFilePlain(row.file)}
+              >{row.label}</button>
             {:else}
               <button
                 type="button"
@@ -612,9 +665,11 @@
         isExpandedHits={(node) => Boolean(expanded[fileKey(node)])}
         hitStatus={statusOf}
         hitsFor={hitsOf}
+        moreLabel={moreLabelOf}
         selectedHitKey={selectedHitKey()}
         onToggleHits={toggleHits}
         onOpenHit={(node, hit) => openHit(fileFromNode(node), hit)}
+        onOpenMore={(node) => onOpen(nodeToHit(node))}
         onHitKeydown={onHitKeydown}
       />
     {/if}

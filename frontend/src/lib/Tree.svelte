@@ -13,9 +13,11 @@
     isExpandedHits = () => false,
     hitStatus = () => 'idle' as HitViewStatus,
     hitsFor = () => [] as HitSnippet[],
+    moreLabel = () => null as string | null,
     selectedHitKey = null,
     onToggleHits = () => undefined,
     onOpenHit = () => undefined,
+    onOpenMore = () => undefined,
     onHitKeydown = () => undefined,
   }: {
     nodes: TreeNode[];
@@ -28,9 +30,11 @@
     isExpandedHits?: (node: TreeNode) => boolean;
     hitStatus?: (node: TreeNode) => HitViewStatus;
     hitsFor?: (node: TreeNode) => HitSnippet[];
+    moreLabel?: (node: TreeNode) => string | null;
     selectedHitKey?: string | null;
     onToggleHits?: (node: TreeNode) => void;
     onOpenHit?: (node: TreeNode, hit: HitSnippet) => void;
+    onOpenMore?: (node: TreeNode) => void;
     onHitKeydown?: (event: KeyboardEvent) => void;
   } = $props();
 
@@ -132,7 +136,7 @@
   }
 
   function onTreeKeydown(event: KeyboardEvent) {
-    if (event.target instanceof Element && event.target.closest('.hit-list, .hit-row, .peek-pane')) return;
+    if (event.target instanceof Element && event.target.closest('.hit-list, .hit-row, .hits-more, .peek-pane')) return;
     if (event.key === 'ArrowDown') {
       event.preventDefault();
       moveSelection(1);
@@ -232,6 +236,7 @@
           {:else if hitStatus(node) === 'error'}
             <div class="hits-error">Couldn't load hits.</div>
           {:else}
+            {@const note = moreLabel(node)}
             {#each hitsFor(node) as hit (hit.index)}
               <button
                 type="button"
@@ -245,6 +250,15 @@
                 {#if hit.page != null}<span class="hit-page">{hit.page}</span>{/if}
               </button>
             {/each}
+            {#if note}
+              <button
+                type="button"
+                class="hits-more"
+                data-more-key={`${node.root_id}:${node.rel}`}
+                title={note}
+                onclick={() => onOpenMore(node)}
+              >{note}</button>
+            {/if}
             {#if hitStatus(node) === 'partial'}
               <div class="hits-loading" role="status">Loading hits…</div>
             {/if}

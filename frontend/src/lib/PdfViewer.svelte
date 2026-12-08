@@ -531,6 +531,12 @@
         _scrollMatches: boolean;
         _matchesCountTotal?: number;
       };
+      const isObj = (v: unknown) => typeof v === 'object' && v !== null;
+      if (!isObj(nav._selected) || !isObj(nav._offset)) {
+        // A pdf.js build without these internals: just show the page.
+        showPageNumber(page);
+        return true;
+      }
       const prev = nav.selected?.pageIdx ?? nav._selected?.pageIdx ?? -1;
       nav._selected = { pageIdx: target.pageIdx, matchIdx: target.matchIdx };
       nav._offset = { pageIdx: target.pageIdx, matchIdx: target.matchIdx, wrapped: false };
