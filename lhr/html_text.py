@@ -2,7 +2,14 @@
 
 from __future__ import annotations
 
+import re
 from html.parser import HTMLParser
+
+# Outside <pre>, a browser collapses these runs to one space. Newlines in the
+# paragraph then come only from block tags or <br>.
+_WS_RUN = re.compile(r"[ \t\n\r\f]+")
+# A single <br> is a line inside the paragraph, not a paragraph break.
+_SOFT_BREAK = "\u2028"
 
 SKIP_TAGS = frozenset({"script", "style", "noscript", "template", "head"})
 HEAD_CHILD_TAGS = frozenset({"title", "meta", "link", "base", "style", "script", "noscript", "template"})
@@ -108,20 +115,75 @@ class VisibleTextParser(HTMLParser):
                 del self._stack[i:]
                 return
 
-    def _ends_with_break(self) -> bool:
-        """True when there is no content yet, or the buffer already ends on a new line."""
+    def _in_pre(self) -> bool:
+        return any(name == "pre" for name, _skip, _hid in self._stack)
+
+    def _tail(self) -> str:
+        """A few trailing characters, with spaces and tabs removed."""
+        acc: list[str] = []
+        size = 0
         for chunk in reversed(self.chunks):
-            stripped = chunk.rstrip(" \t")
-            if not stripped:
-                continue
-            return stripped.endswith("\n")
-        return True
+            acc.append(chunk)
+            size += len(chunk)
+            if size >= 8:
+                break
+        return "".join(reversed(acc)).rstrip(" \t")
+
+    def _ends_with_break(self) -> bool:
+        """True when a block break would not change the text.
+
+        No content yet counts as a break, so the extract does not start with a
+        newline. One hard newline is enough for a block tag. A soft break from
+        a single <br> does not count: a second <br> still has to make a blank line.
+        """
+        tail = self._tail()
+        if not tail:
+            return True
+        return tail.endswith("\n")
+
+    def _ends_with_blank(self) -> bool:
+        return self._tail().endswith("\n\n")
+
+    def _ends_with_space(self) -> bool:
+        for chunk in reversed(self.chunks):
+            if chunk:
+                return chunk[-1] in " \t"
+        return False
 
     def _break(self) -> None:
-        """One line break. Nested blocks and repeated <br> do not stack blank lines."""
+        """Hard line break from a block tag or <hr>. Nested blocks do not stack."""
         if self._blocked() or self._ends_with_break():
             return
         self.chunks.append("\n")
+
+    def _strip_trailing_soft(self) -> None:
+        """Remove one trailing <br> and any spaces that followed it."""
+        while self.chunks:
+            trimmed = self.chunks[-1].rstrip(" \t")
+            if not trimmed:
+                self.chunks.pop()
+                continue
+            if trimmed.endswith(_SOFT_BREAK):
+                kept = trimmed[: -len(_SOFT_BREAK)]
+                if kept:
+                    self.chunks[-1] = kept
+                else:
+                    self.chunks.pop()
+            return
+
+    def _break_br(self) -> None:
+        """One <br> stays inside the paragraph. <br><br> is a blank line."""
+        if self._blocked() or self._ends_with_blank():
+            return
+        tail = self._tail()
+        if tail.endswith(_SOFT_BREAK):
+            self._strip_trailing_soft()
+            self.chunks.append("\n\n")
+            return
+        if tail.endswith("\n"):
+            self.chunks.append("\n")
+            return
+        self.chunks.append(_SOFT_BREAK)
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         tag = tag.lower()
@@ -130,7 +192,9 @@ class VisibleTextParser(HTMLParser):
         if self._in_head() and tag not in HEAD_CHILD_TAGS and tag not in {"html", "head"}:
             self._pop_tag("head")
         if tag in VOID_TAGS:
-            if tag in _BREAK_TAGS:
+            if tag == "br":
+                self._break_br()
+            elif tag in _BREAK_TAGS:
                 self._break()
             return
         if tag in BLOCK_TAGS:
@@ -150,11 +214,20 @@ class VisibleTextParser(HTMLParser):
 
     def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         tag = tag.lower()
-        if tag in _BREAK_TAGS or tag in BLOCK_TAGS:
+        if tag == "br":
+            self._break_br()
+        elif tag in _BREAK_TAGS or tag in BLOCK_TAGS:
             self._break()
 
     def handle_data(self, data: str) -> None:
-        if data and not self._blocked():
+        if not data or self._blocked():
+            return
+        if not self._in_pre():
+            # One space, including where two text nodes meet. A browser does that.
+            data = _WS_RUN.sub(" ", data)
+            if data[:1] == " " and self._ends_with_space():
+                data = data[1:]
+        if data:
             self.chunks.append(data)
 
     def handle_comment(self, _data: str) -> None:
@@ -181,7 +254,9 @@ def _normalize_breaks(text: str) -> str:
 def html_visible_text(raw: str, html_path: object | None = None, root: object | None = None) -> str:
     """Body text including collapsed/disclosure sections; not scripts, tags, or comments.
 
-    Block tags and <br> insert a line break so adjacent blocks stay apart.
+    Outside <pre>, whitespace runs collapse to one space, the way a browser lays
+    out a paragraph. Block tags insert one hard line break. A single <br> stays
+    inside the paragraph; <br><br> is a blank line.
     """
     parser = VisibleTextParser()
     try:

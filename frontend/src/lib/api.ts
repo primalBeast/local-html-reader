@@ -43,6 +43,7 @@ export type TreeNode = {
   size?: number;
   mtime?: number;
   match_count?: number;
+  capped?: boolean;
   children?: TreeNode[];
 };
 
@@ -127,6 +128,7 @@ export type HitSnippet = {
 export type HitsPage = {
   total: number;
   hits: HitSnippet[];
+  capped?: boolean;
 };
 
 export type HitParagraph = {

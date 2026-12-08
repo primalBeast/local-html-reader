@@ -8,9 +8,11 @@
     ROW_HEIGHT,
     clampPeekHeight,
     collectHits,
+    displayHitText,
     fileFromNode,
     fileKey,
     filesInTree,
+    formatHitCount,
     groupAllHits,
     hitAfter,
     hitKeyAction,
@@ -148,9 +150,9 @@
               limit,
               signal,
             }),
-          (hits, total) => {
+          (hits, total, capped) => {
             if (!session.current(generation)) return;
-            const state: FileHitState = { status: 'ready', total, hits };
+            const state: FileHitState = { status: 'ready', total, hits, capped };
             view.set(key, state);
             if (hits.length >= total) readyCache.set(cacheKey, state);
             bump();
@@ -463,6 +465,14 @@
   function hitLabel(file: FileRef): string {
     return file.name || file.rel;
   }
+
+  function countText(file: FileRef): string {
+    void viewRev;
+    const state = view.get(fileKey(file));
+    if (state && state.status === 'ready') return formatHitCount(state.total, state.capped === true);
+    if (file.match_count) return formatHitCount(file.match_count, file.capped === true);
+    return '';
+  }
 </script>
 
 <div class="search-results" data-hit-rev={viewRev}>
@@ -521,6 +531,9 @@
             {#if row.kind === 'head'}
               <div class="hits-file-head" style={`height: ${ROW_HEIGHT}px`} title={row.file.rel}>
                 <span class="hits-file-name">{hitLabel(row.file)}</span>
+                {#if countText(row.file)}
+                  <span class="hits-file-count">{countText(row.file)}</span>
+                {/if}
               </div>
             {:else if row.kind === 'loading'}
               <div class="hits-loading" style={`height: ${ROW_HEIGHT}px`} role="status">Loading hits…</div>
@@ -533,7 +546,7 @@
                 class:active={selectedHitKey() === `${fileKey(row.file)}:${row.hit.index}`}
                 style={`height: ${ROW_HEIGHT}px`}
                 data-hit-key={`${fileKey(row.file)}:${row.hit.index}`}
-                title={`${row.hit.before}${row.hit.match}${row.hit.after}`}
+                title={displayHitText(`${row.hit.before}${row.hit.match}${row.hit.after}`)}
                 onclick={() => openHit(row.file, row.hit)}
               >
                 <span class="hit-snippet">{oneLine(row.hit.before)}<span class="hit-match">{oneLine(row.hit.match)}</span>{oneLine(row.hit.after)}</span>
@@ -591,7 +604,7 @@
           {:else if paragraphError}
             <span class="muted">Couldn't load this paragraph.</span>
           {:else if paragraphText}
-            <p class="peek-paragraph">{paragraphText.before}<span class="hit-match">{paragraphText.match}</span>{paragraphText.after}</p>
+            <p class="peek-paragraph">{displayHitText(paragraphText.before, true)}<span class="hit-match">{displayHitText(paragraphText.match, true)}</span>{displayHitText(paragraphText.after, true)}</p>
           {:else}
             <span class="muted">Select a hit to preview its paragraph.</span>
           {/if}

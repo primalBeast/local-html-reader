@@ -6,7 +6,9 @@ import {
   HitSession,
   acceptHits,
   contextsAgree,
+  displayHitText,
   fileKey,
+  formatHitCount,
   filesInTree,
   groupAllHits,
   hitAfter,
@@ -367,6 +369,28 @@ describe('locateHit', () => {
       true,
     );
     expect(contextsAgree({ before: 'and alpha ', after: ' gamma' }, { before: 'alpha ', after: ' beta' })).toBe(false);
+  });
+});
+
+describe('formatHitCount', () => {
+  it('shows N+ when the hit list is capped', () => {
+    expect(formatHitCount(12, false)).toBe('12');
+    expect(formatHitCount(32000, true)).toBe('32000+');
+    expect(formatHitCount(0, false)).toBe('0');
+  });
+});
+
+describe('displayHitText', () => {
+  it('shows a PDF form feed as a line break in the peek and strips it on one line', () => {
+    expect(displayHitText('tail\fHEAD', true)).toBe('tail\nHEAD');
+    expect(displayHitText('\fHEAD of the page', true)).toBe('\nHEAD of the page');
+    expect(displayHitText('tail\fHEAD', false)).toBe('tail HEAD');
+    expect(displayHitText('\ftop of page', false)).toBe(' top of page');
+    expect(displayHitText('tail\fHEAD', true)).not.toContain('\f');
+    expect(displayHitText('tail\fHEAD', false)).not.toContain('\f');
+    expect(displayHitText('alpha\u2028beta', true)).toBe('alpha\nbeta');
+    expect(displayHitText('alpha\u2028beta', false)).toBe('alpha beta');
+    expect(displayHitText('alpha\u2028beta', false)).not.toContain('\u2028');
   });
 });
 

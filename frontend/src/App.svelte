@@ -6,6 +6,7 @@
   import ProjectContextMenu from './lib/ProjectContextMenu.svelte';
   import { api, historyFromUnknown, searchFlagsFromUnknown, setApiProject, viewUrl, windowsFullPath, windowsRelPath, type DocumentHit, type Project, type Root, type SearchHistoryItem, type SearchWorker, type Settings, type TreeNode } from './lib/api';
   import PdfViewer, { type PdfFindApi, type PdfFindLayer, type PdfZoomAnchor } from './lib/PdfViewer.svelte';
+  import { FIND_HIT_CAP } from './lib/findMatch';
   import { applyFinds, reveal } from './lib/pageFind';
   import HelpDialog from './lib/HelpDialog.svelte';
   import { copyImageToClipboard, copyToClipboard, selectedTextIn, wordAtPoint } from './lib/wordAtPoint';
@@ -810,7 +811,7 @@
   function withMatchCount(nodes: TreeNode[], rootId: string, rel: string, count: number): TreeNode[] {
     return nodes.map((node) => {
       if (node.kind === 'file' && node.root_id === rootId && node.rel === rel) {
-        return { ...node, match_count: count };
+        return { ...node, match_count: count, capped: count >= FIND_HIT_CAP };
       }
       if (node.children) return { ...node, children: withMatchCount(node.children, rootId, rel, count) };
       return node;

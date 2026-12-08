@@ -1,6 +1,6 @@
 <script lang="ts">
   import { nodeToHit, type DocumentHit, type TreeNode } from './api';
-  import { oneLine, type HitSnippet, type HitViewStatus } from './searchHits';
+  import { displayHitText, formatHitCount, oneLine, type HitSnippet, type HitViewStatus } from './searchHits';
 
   let {
     nodes,
@@ -211,10 +211,10 @@
           style={`padding-left: ${node.match_count ? 4 : 24 + depth * 14}px`}
           onclick={() => openFile(node)}
           oncontextmenu={(e) => onPathMenu?.(e, node)}
-          title={`${node.rel} (${formatMb(node.size)})${node.match_count ? `, ${node.match_count} matches` : ''}`}
+          title={`${node.rel} (${formatMb(node.size)})${node.match_count ? `, ${formatHitCount(node.match_count, node.capped === true)} matches` : ''}`}
         >
           {#if node.match_count}
-            <span class="file-matches">{node.match_count}</span>
+            <span class="file-matches">{formatHitCount(node.match_count, node.capped === true)}</span>
             <span class="file-indent" style={`width: ${depth * 14}px`}></span>
           {/if}
           <span class="file-name">{node.name}</span>
@@ -238,7 +238,7 @@
                 class="hit-row"
                 class:active={selectedHitKey === `${node.root_id}:${node.rel}:${hit.index}`}
                 data-hit-key={`${node.root_id}:${node.rel}:${hit.index}`}
-                title={`${hit.before}${hit.match}${hit.after}`}
+                title={displayHitText(`${hit.before}${hit.match}${hit.after}`)}
                 onclick={() => onOpenHit(node, hit)}
               >
                 <span class="hit-snippet">{oneLine(hit.before)}<span class="hit-match">{oneLine(hit.match)}</span>{oneLine(hit.after)}</span>

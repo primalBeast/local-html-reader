@@ -18,12 +18,13 @@ from lhr.extract import (
     MARKDOWN_SUFFIXES,
     PDF_SUFFIXES,
     build_query_pattern,
+    cached_query_spans,
     clip_context,
     display_match,
     extract_search_text,
     page_at,
+    paragraph_mode,
     paragraph_span,
-    query_spans,
 )
 from lhr.paths import PathEscapeError, resolve_under_root
 
@@ -234,16 +235,24 @@ def list_hits(
     root, path = _open_document(root_id, rel, project)
     pat = _compile_query(q, use_regex, match_case, whole_word)
     if pat is None:
-        return {"total": 0, "hits": []}
+        return {"total": 0, "hits": [], "capped": False}
     text = _indexed_text(path, root)
-    corpus, spans = query_spans(text, pat, regex=use_regex, whole_word=whole_word)
+    corpus, spans, capped = cached_query_spans(
+        path,
+        text,
+        pat,
+        q,
+        use_regex=use_regex,
+        match_case=match_case,
+        whole_word=whole_word,
+    )
     with_page = path.suffix.lower() in PDF_SUFFIXES
     page_end = min(len(spans), offset + limit)
     hits = [
         _hit_row(corpus, index, spans[index][0], spans[index][1], radius, with_page=with_page)
         for index in range(offset, page_end)
     ]
-    return {"total": len(spans), "hits": hits}
+    return {"total": len(spans), "hits": hits, "capped": capped}
 
 
 @router.get("/api/hits/{index}/paragraph")
@@ -263,11 +272,21 @@ def hit_paragraph(
     if pat is None or index < 0:
         raise HTTPException(status_code=404, detail="hit not found")
     text = _indexed_text(path, root)
-    corpus, spans = query_spans(text, pat, regex=use_regex, whole_word=whole_word)
+    corpus, spans, _capped = cached_query_spans(
+        path,
+        text,
+        pat,
+        q,
+        use_regex=use_regex,
+        match_case=match_case,
+        whole_word=whole_word,
+    )
     if index >= len(spans):
         raise HTTPException(status_code=404, detail="hit not found")
     start, end = spans[index]
-    paragraph, match_start, match_end = paragraph_span(corpus, start, end)
+    paragraph, match_start, match_end = paragraph_span(
+        corpus, start, end, mode=paragraph_mode(path)
+    )
     body: dict = {"index": index}
     if path.suffix.lower() in PDF_SUFFIXES:
         body["page"] = page_at(corpus, start)

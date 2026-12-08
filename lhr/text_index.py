@@ -21,7 +21,8 @@ logger = logging.getLogger("lhr.text_index")
 
 # Bump when the extracted-text algorithm changes. Older cache files are rebuilt.
 # 3: HTML block/line breaks, and a form feed between PDF pages.
-INDEX_VERSION = 3
+# 4: HTML whitespace collapses like a browser, and <br><br> is a blank line.
+INDEX_VERSION = 4
 
 _SAVE_QUEUE: queue.Queue[tuple[Path, str]] = queue.Queue()
 _WRITER_LOCK = threading.Lock()

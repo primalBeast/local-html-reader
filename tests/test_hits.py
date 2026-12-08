@@ -2,22 +2,29 @@
 
 from __future__ import annotations
 
+import os
 import time
 from io import BytesIO
 from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
-from pypdf import PdfWriter
+from pypdf import PageObject, PdfWriter
 from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
 
 from lhr.extract import (
     MATCH_PREVIEW_CHARS,
     PARAGRAPH_CHARS,
+    _SPAN_CACHE_MAX,
     _pdf_text_pdfium,
     _pdf_text_pypdf,
+    build_query_pattern,
+    cached_query_spans,
+    clear_span_cache,
     count_text_matches,
     extract_search_text,
+    literal_might_match,
+    query_spans,
 )
 from lhr.html_text import html_visible_text
 from lhr.text_index import INDEX_VERSION
@@ -29,7 +36,7 @@ def _lines(raw: str) -> list[str]:
 
 
 def test_index_version_bumps_cached_text() -> None:
-    assert INDEX_VERSION == 3
+    assert INDEX_VERSION == 4
 
 
 def test_block_tags_and_br_insert_line_breaks() -> None:
@@ -50,7 +57,7 @@ def test_block_tags_and_br_insert_line_breaks() -> None:
     assert "65C0138E" in html_visible_text("<p>65C<b>0138E</b></p>")
     nested = html_visible_text("<div><section><article><p>a</p></article></section></div>")
     assert "\n\n\n" not in nested
-    assert _lines(nested) == ["a"]
+    assert [line.strip() for line in nested.splitlines() if line.strip()] == ["a"]
     pretty = """
     <div>
       <section>
@@ -63,15 +70,16 @@ def test_block_tags_and_br_insert_line_breaks() -> None:
     """
     text = html_visible_text(pretty)
     assert "\n\n\n" not in text
-    assert _lines(text) == ["a", "b"]
+    # Already-visible text: a second parse would collapse the block break.
+    assert [line.strip() for line in text.splitlines() if line.strip()] == ["a", "b"]
 
 
-def _pdf_pages(tokens: list[str]) -> bytes:
+def _pdf_streams(streams: list[bytes]) -> bytes:
     writer = PdfWriter()
-    for token in tokens:
-        page = writer.add_blank_page(width=300, height=144)
+    for content in streams:
+        page = writer.add_blank_page(width=300, height=200)
         stream = DecodedStreamObject()
-        stream.set_data(f"BT /F1 12 Tf 20 80 Td ({token}) Tj ET".encode("ascii"))
+        stream.set_data(content)
         font = DictionaryObject()
         font[NameObject("/Type")] = NameObject("/Font")
         font[NameObject("/Subtype")] = NameObject("/Type1")
@@ -84,6 +92,12 @@ def _pdf_pages(tokens: list[str]) -> bytes:
     buf = BytesIO()
     writer.write(buf)
     return buf.getvalue()
+
+
+def _pdf_pages(tokens: list[str]) -> bytes:
+    return _pdf_streams(
+        [f"BT /F1 12 Tf 20 80 Td ({token}) Tj ET".encode("ascii") for token in tokens]
+    )
 
 
 def _assert_pdf_pages(text: str) -> None:
@@ -290,7 +304,7 @@ def test_paragraph_around_hit(client: TestClient, tmp_path: Path) -> None:
         params={"root_id": root_id, "rel": "lines.txt", "q": "TARGET"},
     )
     assert lines.status_code == 200, lines.text
-    assert lines.json()["paragraph"] == "alpha TARGET"
+    assert lines.json()["paragraph"] == "alpha TARGET\nstill alpha"
     feed = client.get(
         "/api/hits/0/paragraph",
         params={"root_id": root_id, "rel": "feed.txt", "q": "TARGET"},
@@ -436,3 +450,288 @@ def test_hits_use_cached_text(client: TestClient, tmp_path: Path) -> None:
     assert cached.json()["total"] == 1
     assert cached.json()["hits"][0]["match"] == "CACHEONLYHIT"
     assert client.get("/api/hits", params=params).json()["total"] == 0
+
+
+def _paragraph(client: TestClient, root_id: str, rel: str, **params) -> dict:
+    response = client.get(
+        "/api/hits/0/paragraph",
+        params={"root_id": root_id, "rel": rel, **params},
+    )
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+def test_wrapped_paragraphs_come_back_whole(client: TestClient, tmp_path: Path) -> None:
+    folder = tmp_path / "docs"
+    folder.mkdir()
+    (folder / "wrap.html").write_text(
+        "<p>the quick\nbrown fox jumps</p><p>other stays out</p>",
+        encoding="utf-8",
+    )
+    (folder / "wrap.md").write_text(
+        "the quick\nbrown fox jumps\n\nother stays out\n",
+        encoding="utf-8",
+    )
+    (folder / "wrap.pdf").write_bytes(
+        _pdf_streams(
+            [
+                b"BT /F1 12 Tf 20 140 Td (line one TARGET) Tj 0 -16 Td (line two stays) Tj ET",
+                b"BT /F1 12 Tf 20 80 Td (OTHERPAGE) Tj ET",
+            ]
+        )
+    )
+    # One long blank-line paragraph falls back to about three lines on each side.
+    lines = [f"L{i:02d}-" + ("w" * 190) for i in range(30)]
+    lines[15] = "L15-" + ("w" * 80) + " HIT " + ("w" * 105)
+    (folder / "wide.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    assert len("\n".join(lines)) > PARAGRAPH_CHARS
+    root_id = _add_root(client, folder)
+
+    html = _paragraph(client, root_id, "wrap.html", q="fox")
+    assert html["paragraph"].strip() == "the quick brown fox jumps"
+    assert "other" not in html["paragraph"]
+    assert html["paragraph"][html["match_start"] : html["match_end"]] == "fox"
+
+    markdown = _paragraph(client, root_id, "wrap.md", q="fox")
+    assert markdown["paragraph"] == "the quick\nbrown fox jumps"
+    assert "other" not in markdown["paragraph"]
+
+    pdf = _paragraph(client, root_id, "wrap.pdf", q="TARGET")
+    assert "line one TARGET" in pdf["paragraph"]
+    assert "line two stays" in pdf["paragraph"]
+    assert "OTHERPAGE" not in pdf["paragraph"]
+    assert pdf["page"] == 1
+
+    wide = _paragraph(client, root_id, "wide.txt", q="HIT")
+    assert wide["paragraph"] == "\n".join(lines[12:19])
+    assert "HIT" in wide["paragraph"]
+    assert lines[11] not in wide["paragraph"]
+    assert lines[19] not in wide["paragraph"]
+    assert len(wide["paragraph"]) <= PARAGRAPH_CHARS
+
+
+def test_br_blank_line_splits_an_html_paragraph(client: TestClient, tmp_path: Path) -> None:
+    together = html_visible_text("<p>keep TARGET<br>this together</p><p>other</p>")
+    assert "\n\n" not in together.split("other")[0]
+    assert "\u2028" in together
+    blank = html_visible_text("<p>before<br><br>TARGET after</p>")
+    assert blank == "before\n\nTARGET after\n"
+    assert "\n\n" in html_visible_text("a<br/><br/>b")
+    # A run of spaces across tags collapses the way a browser would.
+    assert html_visible_text("<p>the quick brown\n<em> fox</em></p>").strip() == "the quick brown fox"
+    pre = html_visible_text("<pre>a\n  b  c</pre>")
+    assert "a\n  b  c" in pre
+
+    folder = tmp_path / "docs"
+    folder.mkdir()
+    (folder / "soft.html").write_text(
+        "<p>keep TARGET<br>this together</p><p>other</p>",
+        encoding="utf-8",
+    )
+    (folder / "blank.html").write_text(
+        "<p>before<br><br>TARGET after</p>",
+        encoding="utf-8",
+    )
+    root_id = _add_root(client, folder)
+
+    soft = _paragraph(client, root_id, "soft.html", q="TARGET")
+    assert "keep TARGET" in soft["paragraph"]
+    assert "this together" in soft["paragraph"]
+    assert "other" not in soft["paragraph"]
+
+    split = _paragraph(client, root_id, "blank.html", q="TARGET")
+    assert split["paragraph"].strip() == "TARGET after"
+    assert "before" not in split["paragraph"]
+
+
+def test_failed_pdf_page_does_not_shift_later_pages(
+    client: TestClient,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    folder = tmp_path / "docs"
+    folder.mkdir()
+    (folder / "pages.pdf").write_bytes(
+        _pdf_pages(["PAGEONETOKEN", "PAGETWOTOKEN", "PAGETHREETOKEN"])
+    )
+    monkeypatch.setattr("lhr.extract._pdf_text_pdfium", lambda _path: "")
+    original = PageObject.extract_text
+
+    def fail_page_two(self: PageObject, *args: object, **kwargs: object) -> str:
+        # pypdf numbers pages from 0. Page 2 is the middle page of this file.
+        if getattr(self, "page_number", None) == 1:
+            raise RuntimeError("page 2 failed")
+        return original(self, *args, **kwargs)
+
+    monkeypatch.setattr(PageObject, "extract_text", fail_page_two)
+    root_id = _add_root(client, folder)
+
+    third = _hits(client, root_id, "pages.pdf", q="PAGETHREETOKEN")
+    assert third.status_code == 200, third.text
+    body = third.json()
+    assert body["total"] == 1
+    assert body["hits"][0]["page"] == 3
+    assert body["capped"] is False
+    first = _hits(client, root_id, "pages.pdf", q="PAGEONETOKEN")
+    assert first.json()["hits"][0]["page"] == 1
+    missing = _hits(client, root_id, "pages.pdf", q="PAGETWOTOKEN")
+    assert missing.json()["total"] == 0
+
+
+def test_brown_fox_matches_across_a_source_line_break(
+    client: TestClient, tmp_path: Path
+) -> None:
+    folder = tmp_path / "docs"
+    folder.mkdir()
+    page = folder / "wrap.html"
+    page.write_text("<p>the quick brown\nfox</p>", encoding="utf-8")
+    assert literal_might_match(page, "brown fox") is True
+    text = extract_search_text(page)
+    assert count_text_matches(text, "brown fox") == 1
+    root_id = _add_root(client, folder)
+
+    listed = client.get(
+        "/api/documents",
+        params={"root_id": root_id, "q": "brown fox"},
+    )
+    assert listed.status_code == 200, listed.text
+    badges = [doc.get("match_count", 0) for doc in listed.json()["documents"] if doc["rel"] == "wrap.html"]
+    assert badges == [1]
+
+    hits = _hits(client, root_id, "wrap.html", q="brown fox")
+    assert hits.status_code == 200, hits.text
+    body = hits.json()
+    assert body["total"] == 1
+    assert body["capped"] is False
+    assert body["hits"][0]["match"] == "brown fox"
+    assert "quick" in body["hits"][0]["before"]
+
+
+def test_hit_span_cache_reuses_until_the_file_changes(
+    client: TestClient,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import lhr.extract as extract
+
+    clear_span_cache()
+    calls = {"n": 0}
+    real = extract.query_spans
+
+    def counted(text: str, pat: object, *, regex: bool, whole_word: bool):
+        calls["n"] += 1
+        return real(text, pat, regex=regex, whole_word=whole_word)
+
+    monkeypatch.setattr(extract, "query_spans", counted)
+    folder = tmp_path / "docs"
+    folder.mkdir()
+    path = folder / "note.txt"
+    path.write_text("alpha TARGET beta\n", encoding="utf-8")
+    root_id = _add_root(client, folder)
+    params = {"q": "TARGET"}
+
+    first = _hits(client, root_id, "note.txt", **params)
+    assert first.status_code == 200, first.text
+    assert first.json()["total"] == 1
+    assert calls["n"] == 1
+    paragraph = _paragraph(client, root_id, "note.txt", **params)
+    assert paragraph["paragraph"].strip() == "alpha TARGET beta"
+    assert calls["n"] == 1
+
+    st = path.stat()
+    os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns + 1_000_000_000))
+    again = _hits(client, root_id, "note.txt", **params)
+    assert again.status_code == 200, again.text
+    assert again.json()["total"] == 1
+    assert calls["n"] == 2
+
+    path.write_text("alpha TARGET beta\nextra line\n", encoding="utf-8")
+    os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns))
+    grown = _hits(client, root_id, "note.txt", **params)
+    assert grown.status_code == 200, grown.text
+    assert grown.json()["total"] == 1
+    assert calls["n"] == 3
+
+
+def test_span_cache_forgets_the_oldest_of_thirty_two(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import lhr.extract as extract
+
+    clear_span_cache()
+    calls = {"n": 0}
+    real = query_spans
+
+    def counted(text: str, pat: object, *, regex: bool, whole_word: bool):
+        calls["n"] += 1
+        return real(text, pat, regex=regex, whole_word=whole_word)
+
+    monkeypatch.setattr(extract, "query_spans", counted)
+    path = tmp_path / "note.txt"
+    path.write_text("alpha\n", encoding="utf-8")
+    text = path.read_text(encoding="utf-8")
+    assert _SPAN_CACHE_MAX == 32
+
+    def search(query: str) -> None:
+        pat = build_query_pattern(query, False, False, False)
+        assert pat is not None
+        cached_query_spans(
+            path,
+            text,
+            pat,
+            query,
+            use_regex=False,
+            match_case=False,
+            whole_word=False,
+        )
+
+    for index in range(32):
+        search(f"q{index}")
+    assert calls["n"] == 32
+    search("q31")
+    assert calls["n"] == 32
+    search("fresh")
+    assert calls["n"] == 33
+    # q1 is still inside the window. q0 was the entry fresh pushed out.
+    search("q1")
+    assert calls["n"] == 33
+    search("q0")
+    assert calls["n"] == 34
+
+
+def test_hits_response_sets_capped_when_the_match_cap_is_hit(
+    client: TestClient,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("lhr.extract._MATCH_CAP", 3)
+    monkeypatch.setattr("lhr.documents.MATCH_CAP", 3)
+    folder = tmp_path / "docs"
+    folder.mkdir()
+    (folder / "many.txt").write_text("cat " * 5, encoding="utf-8")
+    (folder / "one.txt").write_text("cat once\n", encoding="utf-8")
+    root_id = _add_root(client, folder)
+
+    empty = client.get(
+        "/api/hits",
+        params={"root_id": root_id, "rel": "one.txt", "q": ""},
+    )
+    assert empty.status_code == 200, empty.text
+    assert empty.json() == {"total": 0, "hits": [], "capped": False}
+
+    many = _hits(client, root_id, "many.txt", q="cat")
+    assert many.status_code == 200, many.text
+    body = many.json()
+    assert body["total"] == 3
+    assert body["capped"] is True
+    assert len(body["hits"]) == 3
+
+    one = _hits(client, root_id, "one.txt", q="cat")
+    assert one.json()["total"] == 1
+    assert one.json()["capped"] is False
+
+    listed = client.get("/api/documents", params={"root_id": root_id, "q": "cat"})
+    assert listed.status_code == 200, listed.text
+    by_rel = {doc["rel"]: doc for doc in listed.json()["documents"]}
+    assert by_rel["many.txt"]["match_count"] == 3
+    assert by_rel["many.txt"]["capped"] is True
+    assert by_rel["one.txt"]["match_count"] == 1
+    assert by_rel["one.txt"].get("capped") is not True

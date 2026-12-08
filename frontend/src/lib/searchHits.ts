@@ -39,11 +39,12 @@ export type FileRef = {
   size?: number;
   mtime?: number;
   match_count?: number;
+  capped?: boolean;
 };
 
 export type FileHitState =
   | { status: 'loading' }
-  | { status: 'ready'; total: number; hits: HitSnippet[] }
+  | { status: 'ready'; total: number; hits: HitSnippet[]; capped?: boolean }
   | { status: 'error' };
 
 export type HitViewStatus = 'idle' | 'loading' | 'partial' | 'ready' | 'error';
@@ -97,6 +98,7 @@ export function fileFromNode(node: TreeNode): FileRef {
     size: node.size,
     mtime: node.mtime,
     match_count: node.match_count,
+    capped: node.capped === true,
   };
 }
 
@@ -117,8 +119,28 @@ export function queryKey(q: HitQuery): string {
   return `${q.q}\n${q.regex ? 1 : 0}${q.matchCase ? 1 : 0}${q.wholeWord ? 1 : 0}\n${q.context}`;
 }
 
+const FORM_FEED = /\f/g;
+const LINE_SEP = /\u2028|\u2029/g;
+
+/**
+ * PDF page breaks are U+000C. A <br> inside a paragraph is U+2028.
+ * One-line rows drop both so they never show as a stray symbol.
+ * The peek turns them into line breaks.
+ */
+export function displayHitText(text: string, multiline = false): string {
+  const raw = text || '';
+  if (multiline) return raw.replace(FORM_FEED, '\n').replace(LINE_SEP, '\n');
+  return raw.replace(FORM_FEED, ' ').replace(LINE_SEP, ' ').replace(/\s+/g, ' ');
+}
+
 export function oneLine(text: string): string {
-  return text.replace(/\s+/g, ' ');
+  return displayHitText(text, false);
+}
+
+/** Hit total for the results list. A capped search shows "N+". */
+export function formatHitCount(total: number, capped = false): string {
+  const n = Number.isFinite(total) ? Math.max(0, Math.trunc(total)) : 0;
+  return capped ? `${n}+` : `${n}`;
 }
 
 export function hitViewStatus(state: FileHitState | null | undefined): HitViewStatus {
@@ -345,23 +367,25 @@ export async function acceptHits<T>(
 /** Page through /api/hits until `total` is in hand. `onPage` sees each accumulated page. */
 export async function collectHits(
   loadPage: (offset: number, limit: number) => Promise<HitsPage>,
-  onPage: (hits: HitSnippet[], total: number) => void,
+  onPage: (hits: HitSnippet[], total: number, capped: boolean) => void,
   signal?: AbortSignal,
 ): Promise<void> {
   const all: HitSnippet[] = [];
   let total = Number.POSITIVE_INFINITY;
+  let capped = false;
   let offset = 0;
   while (offset < total) {
     if (signal?.aborted) return;
     const page = await loadPage(offset, HIT_PAGE_LIMIT);
     if (signal?.aborted) return;
     total = Number.isFinite(page.total) ? page.total : all.length + page.hits.length;
+    capped = page.capped === true;
     if (!page.hits.length) {
-      onPage(all.slice(), total);
+      onPage(all.slice(), total, capped);
       return;
     }
     all.push(...page.hits);
-    onPage(all.slice(), total);
+    onPage(all.slice(), total, capped);
     offset = all.length;
     if (all.length >= total) return;
   }
