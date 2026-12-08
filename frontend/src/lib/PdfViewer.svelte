@@ -41,6 +41,7 @@
     onPageProgress,
     onApi,
     onPdfFind,
+    onBookmark,
   }: {
     src: string;
     overlay?: boolean;
@@ -57,6 +58,8 @@
     onPageProgress?: (loaded: number, total: number, src: string) => void;
     onApi?: (api: PdfFindApi) => void;
     onPdfFind?: (info: { layer: PdfFindLayer; current: number; total: number; pending: boolean }) => void;
+    /** Adds “Bookmark this” to the right-click menu. */
+    onBookmark?: () => void;
   } = $props();
 
   let frame = $state<HTMLDivElement | null>(null);
@@ -904,6 +907,7 @@
     x={copyMenu.x}
     y={copyMenu.y}
     onCopy={copyPdfSelection}
+    {onBookmark}
     onClose={() => (copyMenu = null)}
   />
 {/if}

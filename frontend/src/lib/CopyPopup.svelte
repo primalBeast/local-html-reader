@@ -6,11 +6,13 @@
     x,
     y,
     onCopy,
+    onBookmark,
     onClose,
   }: {
     x: number;
     y: number;
     onCopy: () => void | Promise<void>;
+    onBookmark?: () => void;
     onClose: () => void;
   } = $props();
 
@@ -46,4 +48,14 @@
   aria-label="Copy"
 >
   <button type="button" role="menuitem" onclick={() => void copy()}>Copy</button>
+  {#if onBookmark}
+    <button
+      type="button"
+      role="menuitem"
+      onclick={() => {
+        onBookmark?.();
+        onClose();
+      }}
+    >Bookmark this</button>
+  {/if}
 </div>
