@@ -1,0 +1,602 @@
+<script lang="ts">
+  import { onDestroy, untrack } from 'svelte';
+  import { api, type DocumentHit, type TreeNode } from './api';
+  import Tree from './Tree.svelte';
+  import {
+    FILES_PER_PAGE,
+    HitSession,
+    ROW_HEIGHT,
+    clampPeekHeight,
+    collectHits,
+    fileFromNode,
+    fileKey,
+    filesInTree,
+    groupAllHits,
+    hitAfter,
+    hitKeyAction,
+    hitViewStatus,
+    isAbortError,
+    isHitFocusTarget,
+    nextFileCount,
+    normalizeContext,
+    oneLine,
+    paragraphParts,
+    queryKey,
+    rowIndexForHit,
+    stepHit,
+    virtualSlice,
+    type ContextLength,
+    type FileHitState,
+    type FileRef,
+    type FlatRow,
+    type HitQuery,
+    type HitSnippet,
+    type NavThen,
+  } from './searchHits';
+
+  let {
+    nodes,
+    selected = null,
+    openingKey = null,
+    query,
+    regex,
+    matchCase,
+    wholeWord,
+    context,
+    allHits,
+    loading = false,
+    noRoots = false,
+    searching = false,
+    onContext,
+    onAllHits,
+    onOpen,
+    onOpenHit,
+    onPathMenu,
+    focusSearch,
+  }: {
+    nodes: TreeNode[];
+    selected?: DocumentHit | null;
+    openingKey?: string | null;
+    query: string;
+    regex: boolean;
+    matchCase: boolean;
+    wholeWord: boolean;
+    context: ContextLength;
+    allHits: boolean;
+    loading?: boolean;
+    noRoots?: boolean;
+    searching?: boolean;
+    onContext: (value: ContextLength) => void;
+    onAllHits: (value: boolean) => void;
+    onOpen: (doc: DocumentHit) => void;
+    onOpenHit: (file: FileRef, hit: HitSnippet) => void;
+    onPathMenu?: (event: MouseEvent, node: TreeNode) => void;
+    focusSearch: () => void;
+  } = $props();
+
+  const session = new HitSession();
+  const view = new Map<string, FileHitState>();
+  const readyCache = new Map<string, FileHitState>();
+  const pendingLoads = new Map<string, Promise<void>>();
+
+  let viewRev = $state(0);
+  let loadedThrough = $state(0);
+  let expanded = $state<Record<string, boolean>>({});
+  let selectedHit = $state<{ file: FileRef; hit: HitSnippet } | null>(null);
+  let scroller = $state<HTMLDivElement | null>(null);
+  let scrollTop = $state(0);
+  let viewport = $state(480);
+  let peekHeight = $state(160);
+  let peekCollapsed = $state(false);
+  let peekDragging = $state(false);
+  let paragraphText = $state<{ before: string; match: string; after: string } | null>(null);
+  let paragraphLoading = $state(false);
+  let paragraphError = $state(false);
+  let paraAbort: AbortController | null = null;
+  let paraGen = 0;
+
+  type PendingCursor = { fileKey: string; then: NavThen; afterIndex?: number; focusRow: boolean };
+  let pendingCursor: PendingCursor | null = null;
+
+  let flatRows = $derived.by(() => {
+    void viewRev;
+    if (!allHits || !query.trim()) return [] as FlatRow[];
+    return groupAllHits(filesInTree(nodes).slice(0, loadedThrough), view);
+  });
+  let windowed = $derived(virtualSlice(flatRows.length, scrollTop, viewport, ROW_HEIGHT));
+  let visibleRows = $derived(flatRows.slice(windowed.start, windowed.end));
+  let showAll = $derived(Boolean(query.trim()) && allHits);
+
+  function activeQuery(): HitQuery {
+    return { q: query.trim(), regex, matchCase, wholeWord, context };
+  }
+
+  function bump() {
+    viewRev += 1;
+  }
+
+  function publish(key: string, state: FileHitState) {
+    view.set(key, state);
+    bump();
+  }
+
+  async function loadFileHits(file: FileRef): Promise<void> {
+    const captured = activeQuery();
+    if (!captured.q) return;
+    const generation = session.generation;
+    const signal = session.signal;
+    const sig = session.key;
+    if (queryKey(captured) !== sig) return;
+    const key = fileKey(file);
+    const cacheKey = `${sig}|${key}`;
+    const cached = readyCache.get(cacheKey);
+    if (cached) {
+      if (view.get(key) !== cached) publish(key, cached);
+      return;
+    }
+    const existing = pendingLoads.get(cacheKey);
+    if (existing) return existing;
+    if (hitViewStatus(view.get(key)) === 'idle') publish(key, { status: 'loading' });
+    const job = (async () => {
+      try {
+        await collectHits(
+          (offset, limit) =>
+            api.hits(file.root_id, file.rel, captured.q, {
+              flags: { regex: captured.regex, matchCase: captured.matchCase, wholeWord: captured.wholeWord },
+              context: captured.context,
+              offset,
+              limit,
+              signal,
+            }),
+          (hits, total) => {
+            if (!session.current(generation)) return;
+            const state: FileHitState = { status: 'ready', total, hits };
+            view.set(key, state);
+            if (hits.length >= total) readyCache.set(cacheKey, state);
+            bump();
+          },
+          signal,
+        );
+      } catch (err) {
+        if (isAbortError(err) || signal.aborted || !session.current(generation)) return;
+        if (hitViewStatus(view.get(key)) === 'loading' || hitViewStatus(view.get(key)) === 'idle') {
+          publish(key, { status: 'error' });
+        }
+      }
+    })();
+    pendingLoads.set(cacheKey, job);
+    try {
+      await job;
+    } finally {
+      if (pendingLoads.get(cacheKey) === job) pendingLoads.delete(cacheKey);
+    }
+  }
+
+  function loadThrough(list: FileRef[], through: number) {
+    const target = Math.min(list.length, Math.max(0, through));
+    for (let i = 0; i < target; i += 1) void loadFileHits(list[i]);
+    if (target !== loadedThrough) loadedThrough = target;
+    bump();
+  }
+
+  let autoPages = 0;
+
+  $effect(() => {
+    const sig = queryKey(activeQuery());
+    const useAll = allHits && Boolean(query.trim());
+    const list = filesInTree(nodes);
+    void sig;
+    void useAll;
+    void list;
+    untrack(() => {
+      const begun = session.begin(activeQuery());
+      if (begun.changed) {
+        view.clear();
+        pendingLoads.clear();
+        loadedThrough = 0;
+        selectedHit = null;
+        pendingCursor = null;
+        paragraphText = null;
+        autoPages = 0;
+        paraAbort?.abort();
+        bump();
+      }
+      if (!query.trim()) return;
+      if (useAll) {
+        let through = loadedThrough;
+        const first = Math.min(FILES_PER_PAGE, list.length);
+        if (through < first) through = first;
+        through = Math.min(list.length, through);
+        loadThrough(list, through);
+      } else if (begun.changed) {
+        for (const file of list) {
+          if (expanded[fileKey(file)]) void loadFileHits(file);
+        }
+      }
+    });
+  });
+
+  $effect(() => {
+    const rows = flatRows.length;
+    const el = scroller;
+    const useAll = showAll;
+    // Re-run after the scroller is measured, so a short first page still fills the viewport.
+    void viewport;
+    if (!useAll || rows === 0 || !el) return;
+    queueMicrotask(() => {
+      if (autoPages >= 4) return;
+      if (el.clientHeight === 0 || el.scrollHeight < ROW_HEIGHT) return;
+      if (el.scrollHeight > el.clientHeight + ROW_HEIGHT) return;
+      const list = filesInTree(nodes);
+      if (loadedThrough >= list.length || loadedThrough === 0) return;
+      autoPages += 1;
+      loadThrough(list, nextFileCount(loadedThrough, list.length));
+    });
+  });
+
+  $effect(() => {
+    const el = scroller;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    const measure = () => {
+      scrollTop = el.scrollTop;
+      viewport = el.clientHeight || viewport;
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(el);
+    return () => observer.disconnect();
+  });
+
+  $effect(() => {
+    const hit = selectedHit;
+    const captured = activeQuery();
+    paraAbort?.abort();
+    const ac = new AbortController();
+    paraAbort = ac;
+    if (!hit || !captured.q) {
+      paragraphText = null;
+      paragraphLoading = false;
+      paragraphError = false;
+      return;
+    }
+    paragraphLoading = true;
+    paragraphError = false;
+    paragraphText = null;
+    const gen = ++paraGen;
+    void api
+      .hitParagraph(hit.file.root_id, hit.file.rel, hit.hit.index, captured.q, {
+        flags: { regex: captured.regex, matchCase: captured.matchCase, wholeWord: captured.wholeWord },
+        signal: ac.signal,
+      })
+      .then((body) => {
+        if (ac.signal.aborted || gen !== paraGen) return;
+        paragraphText = paragraphParts(body);
+        paragraphLoading = false;
+      })
+      .catch((err) => {
+        if (isAbortError(err) || ac.signal.aborted || gen !== paraGen) return;
+        paragraphText = null;
+        paragraphError = true;
+        paragraphLoading = false;
+      });
+    return () => ac.abort();
+  });
+
+  onDestroy(() => {
+    session.cancel();
+    paraAbort?.abort();
+  });
+
+  function onResultsScroll() {
+    if (!scroller) return;
+    scrollTop = scroller.scrollTop;
+    viewport = scroller.clientHeight || viewport;
+    if (!showAll) return;
+    const el = scroller;
+    const near = el.scrollTop + el.clientHeight >= el.scrollHeight - ROW_HEIGHT * 6;
+    if (!near) return;
+    const list = filesInTree(nodes);
+    if (loadedThrough >= list.length) return;
+    loadThrough(list, nextFileCount(loadedThrough, list.length));
+  }
+
+  function toggleHits(node: TreeNode) {
+    const key = fileKey(node);
+    const open = !expanded[key];
+    expanded = { ...expanded, [key]: open };
+    if (open) void loadFileHits(fileFromNode(node));
+  }
+
+  function selectedHitKey(): string | null {
+    if (!selectedHit) return null;
+    return `${fileKey(selectedHit.file)}:${selectedHit.hit.index}`;
+  }
+
+  function hitsOf(node: TreeNode): HitSnippet[] {
+    void viewRev;
+    const state = view.get(fileKey(node));
+    return state?.status === 'ready' ? state.hits : [];
+  }
+
+  function statusOf(node: TreeNode) {
+    void viewRev;
+    return hitViewStatus(view.get(fileKey(node)));
+  }
+
+  function focusSelectedRow(takeFocus: boolean) {
+    const hit = selectedHit;
+    const root = scroller;
+    if (!hit || !root) return;
+    const key = `${fileKey(hit.file)}:${hit.hit.index}`;
+    const sel = `[data-hit-key="${CSS.escape(key)}"]`;
+    const go = () => {
+      const row = root.querySelector<HTMLElement>(sel);
+      if (!row) return;
+      if (takeFocus) row.focus({ preventScroll: true });
+      row.scrollIntoView({ block: 'nearest' });
+    };
+    if (showAll) {
+      const idx = rowIndexForHit(flatRows, fileKey(hit.file), hit.hit.index);
+      if (idx >= 0) {
+        const top = idx * ROW_HEIGHT;
+        const bottom = top + ROW_HEIGHT;
+        if (top < root.scrollTop) root.scrollTop = top;
+        else if (bottom > root.scrollTop + root.clientHeight) root.scrollTop = bottom - root.clientHeight;
+      }
+    }
+    requestAnimationFrame(go);
+  }
+
+  function choose(file: FileRef, hit: HitSnippet, focusRow: boolean) {
+    selectedHit = { file, hit };
+    if (!showAll) {
+      const key = fileKey(file);
+      if (!expanded[key]) expanded = { ...expanded, [key]: true };
+    }
+    queueMicrotask(() => focusSelectedRow(focusRow));
+  }
+
+  function settlePending() {
+    const want = pendingCursor;
+    if (!want) return;
+    const state = view.get(want.fileKey);
+    if (!state || state.status === 'loading') return;
+    if (state.status !== 'ready') {
+      pendingCursor = null;
+      return;
+    }
+    if (state.hits.length < state.total) return;
+    const hit = hitAfter(state.hits, want.afterIndex ?? -1, want.then);
+    const list = filesInTree(nodes);
+    const file = list.find((item) => fileKey(item) === want.fileKey);
+    pendingCursor = null;
+    if (hit && file) {
+      choose(file, hit, want.focusRow);
+      return;
+    }
+    if (!file) return;
+    const last = state.hits[state.hits.length - 1];
+    if (!last) return;
+    selectedHit = { file, hit: last };
+    moveHit(want.then === 'last' ? -1 : 1, want.focusRow);
+  }
+
+  function moveHit(delta: 1 | -1, focusRow: boolean) {
+    const list = filesInTree(nodes);
+    const cursor = selectedHit ? { fileKey: fileKey(selectedHit.file), index: selectedHit.hit.index } : null;
+    const step = stepHit(
+      list,
+      cursor,
+      delta,
+      (item) => {
+        const state = view.get(fileKey(item));
+        if (!state || state.status !== 'ready') return null;
+        return state.hits;
+      },
+      (item) => {
+        const state = view.get(fileKey(item));
+        return !!state && state.status === 'ready' && state.hits.length >= state.total;
+      },
+    );
+    if (step.type === 'stay') return;
+    if (step.type === 'load') {
+      pendingCursor = { fileKey: step.fileKey, then: step.then, afterIndex: step.afterIndex, focusRow };
+      if (!showAll) expanded = { ...expanded, [step.fileKey]: true };
+      else {
+        const idx = list.findIndex((item) => fileKey(item) === step.fileKey);
+        if (idx >= loadedThrough) loadThrough(list, idx + 1);
+      }
+      void loadFileHits(step.file).then(() => settlePending());
+      return;
+    }
+    const file = list.find((item) => fileKey(item) === step.cursor.fileKey);
+    const state = file ? view.get(step.cursor.fileKey) : undefined;
+    const hit = state?.status === 'ready' ? state.hits.find((item) => item.index === step.cursor.index) : undefined;
+    if (file && hit) choose(file, hit, focusRow);
+  }
+
+  function onHitKeydown(event: KeyboardEvent) {
+    if (!isHitFocusTarget(event.target)) return;
+    const action = hitKeyAction(event.key);
+    if (action === 'ignore') return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (action === 'escape') {
+      focusSearch();
+      return;
+    }
+    if (action === 'open') {
+      if (selectedHit) onOpenHit(selectedHit.file, selectedHit.hit);
+      return;
+    }
+    const fromPeek = event.target instanceof Element && Boolean(event.target.closest('.peek-body'));
+    moveHit(action === 'next' ? 1 : -1, !fromPeek);
+  }
+
+  function openHit(file: FileRef, hit: HitSnippet) {
+    selectedHit = { file, hit };
+    onOpenHit(file, hit);
+  }
+
+  function onPeekDown(event: PointerEvent) {
+    if (peekCollapsed) return;
+    event.preventDefault();
+    peekDragging = true;
+    const startY = event.clientY;
+    const startH = peekHeight;
+    const target = event.currentTarget as HTMLElement;
+    target.setPointerCapture(event.pointerId);
+    const move = (ev: PointerEvent) => {
+      peekHeight = clampPeekHeight(startH + (startY - ev.clientY));
+    };
+    const up = () => {
+      peekDragging = false;
+      target.removeEventListener('pointermove', move);
+      target.removeEventListener('pointerup', up);
+      target.removeEventListener('pointercancel', up);
+    };
+    target.addEventListener('pointermove', move);
+    target.addEventListener('pointerup', up);
+    target.addEventListener('pointercancel', up);
+  }
+
+  function hitLabel(file: FileRef): string {
+    return file.name || file.rel;
+  }
+</script>
+
+<div class="search-results" data-hit-rev={viewRev}>
+  <div class="search-hit-tools">
+    <label>
+      Context
+      <select
+        class="context-select"
+        aria-label="Search context length"
+        value={context}
+        onchange={(e) => onContext(normalizeContext(e.currentTarget.value))}
+      >
+        <option value="short">Short</option>
+        <option value="medium">Medium</option>
+        <option value="long">Long</option>
+      </select>
+    </label>
+    <label class="all-hits-toggle">
+      <input
+        type="checkbox"
+        checked={allHits}
+        onchange={(e) => onAllHits(e.currentTarget.checked)}
+      />
+      All hits
+    </label>
+  </div>
+  <div class="scroll" bind:this={scroller} onscroll={onResultsScroll}>
+    {#if loading}
+      <div class="empty">Loading…</div>
+    {:else if noRoots}
+      <div class="empty">
+        No folders are enabled. Open the project menu (top left), check a folder, or add one.
+        Documents stay on disk; this app only reads them.
+      </div>
+    {:else if nodes.length === 0}
+      <div class="empty">
+        {#if searching}
+          Searching…
+        {:else if query}
+          No documents contain that text.
+        {:else}
+          No supported documents in the enabled folders.
+        {/if}
+      </div>
+    {:else if showAll}
+      <div
+        class="hit-list all-hits"
+        tabindex="0"
+        role="listbox"
+        aria-label="All search hits"
+        onkeydown={onHitKeydown}
+        style={`position: relative; height: ${windowed.height}px`}
+      >
+        <div style={`position: absolute; left: 0; right: 0; top: 0; transform: translateY(${windowed.offset}px)`}>
+          {#each visibleRows as row (row.key)}
+            {#if row.kind === 'head'}
+              <div class="hits-file-head" style={`height: ${ROW_HEIGHT}px`} title={row.file.rel}>
+                <span class="hits-file-name">{hitLabel(row.file)}</span>
+              </div>
+            {:else if row.kind === 'loading'}
+              <div class="hits-loading" style={`height: ${ROW_HEIGHT}px`} role="status">Loading hits…</div>
+            {:else if row.kind === 'error'}
+              <div class="hits-error" style={`height: ${ROW_HEIGHT}px`}>Couldn't load hits.</div>
+            {:else}
+              <button
+                type="button"
+                class="hit-row"
+                class:active={selectedHitKey() === `${fileKey(row.file)}:${row.hit.index}`}
+                style={`height: ${ROW_HEIGHT}px`}
+                data-hit-key={`${fileKey(row.file)}:${row.hit.index}`}
+                title={`${row.hit.before}${row.hit.match}${row.hit.after}`}
+                onclick={() => openHit(row.file, row.hit)}
+              >
+                <span class="hit-snippet">{oneLine(row.hit.before)}<span class="hit-match">{oneLine(row.hit.match)}</span>{oneLine(row.hit.after)}</span>
+                {#if row.hit.page != null}<span class="hit-page">{row.hit.page}</span>{/if}
+              </button>
+            {/if}
+          {/each}
+        </div>
+      </div>
+    {:else}
+      <Tree
+        {nodes}
+        {selected}
+        {openingKey}
+        {onOpen}
+        {onPathMenu}
+        hitsActive={Boolean(query.trim())}
+        hitEpoch={viewRev}
+        isExpandedHits={(node) => Boolean(expanded[fileKey(node)])}
+        hitStatus={statusOf}
+        hitsFor={hitsOf}
+        selectedHitKey={selectedHitKey()}
+        onToggleHits={toggleHits}
+        onOpenHit={(node, hit) => openHit(fileFromNode(node), hit)}
+        onHitKeydown={onHitKeydown}
+      />
+    {/if}
+  </div>
+  {#if query.trim()}
+    <section class="peek-pane" class:collapsed={peekCollapsed} style:height={peekCollapsed ? undefined : `${peekHeight}px`}>
+      <button
+        class="peek-resize"
+        class:active={peekDragging}
+        type="button"
+        aria-label="Resize peek"
+        onpointerdown={onPeekDown}
+      ></button>
+      <div class="peek-bar">
+        <button
+          class="peek-collapse"
+          type="button"
+          aria-expanded={!peekCollapsed}
+          onclick={() => (peekCollapsed = !peekCollapsed)}
+        >{peekCollapsed ? '▸' : '▾'} Peek</button>
+        {#if selectedHit}
+          <span class="peek-title" title={selectedHit.file.rel}>{hitLabel(selectedHit.file)}</span>
+          {#if selectedHit.hit.page != null}<span class="hit-page">{selectedHit.hit.page}</span>{/if}
+        {/if}
+      </div>
+      {#if !peekCollapsed}
+        <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_static_element_interactions, a11y_no_noninteractive_element_interactions -->
+        <div class="peek-body" role="region" aria-label="Hit paragraph" tabindex="0" onkeydown={onHitKeydown}>
+          {#if paragraphLoading}
+            <div class="hits-loading" role="status">Loading paragraph…</div>
+          {:else if paragraphError}
+            <span class="muted">Couldn't load this paragraph.</span>
+          {:else if paragraphText}
+            <p class="peek-paragraph">{paragraphText.before}<span class="hit-match">{paragraphText.match}</span>{paragraphText.after}</p>
+          {:else}
+            <span class="muted">Select a hit to preview its paragraph.</span>
+          {/if}
+        </div>
+      {/if}
+    </section>
+  {/if}
+</div>

@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount, untrack } from 'svelte';
-  import Tree from './lib/Tree.svelte';
   import SearchField from './lib/SearchField.svelte';
+  import SearchResults from './lib/SearchResults.svelte';
   import PathContextMenu from './lib/PathContextMenu.svelte';
   import ProjectContextMenu from './lib/ProjectContextMenu.svelte';
   import { api, historyFromUnknown, searchFlagsFromUnknown, setApiProject, viewUrl, windowsFullPath, windowsRelPath, type DocumentHit, type Project, type Root, type SearchHistoryItem, type SearchWorker, type Settings, type TreeNode } from './lib/api';
@@ -32,6 +32,7 @@
     restorePdfPosition,
     scrollToResolution,
     watchHighlights,
+    buildTextIndex,
     type Anchor,
     type BookmarkKind,
     type BookmarkStatus,
@@ -70,6 +71,17 @@
     type ZoomSessionPositions,
     type ZoomSessionSnapshot,
   } from './lib/docZoom';
+  import {
+    fallbackResolution,
+    locateHit,
+    markContextFromElement,
+    markIndexForRange,
+    persistSearchPanel,
+    readSearchPanel,
+    type ContextLength,
+    type FileRef,
+    type HitSnippet,
+  } from './lib/searchHits';
 
   let roots = $state<Root[]>([]);
   let projects = $state<Project[]>([]);
@@ -580,6 +592,17 @@
   let pdfPageTotal = $state(0);
   let pdfApi: PdfFindApi | null = null;
   let pageFindInput = $state<HTMLInputElement | null>(null);
+  let treeSearchInput = $state<HTMLInputElement | null>(null);
+  let searchContext = $state<ContextLength>('medium');
+  let searchAllHits = $state(false);
+  let placeHit: {
+    key: string;
+    index: number;
+    before: string;
+    match: string;
+    after: string;
+    page: number | null;
+  } | null = null;
 
   const SIDEBAR_DEFAULT = 320;
   const SIDEBAR_MIN = 180;
@@ -741,6 +764,9 @@
       pageHistory = nextPage;
       cacheHistory(PAGE_HISTORY_STORAGE, nextPage);
     }
+    const panel = readSearchPanel(s);
+    if (panel.search_context !== searchContext) searchContext = panel.search_context;
+    if (panel.search_all_hits !== searchAllHits) searchAllHits = panel.search_all_hits;
     const bmEpoch = Number(s.bookmarks_epoch || 0);
     if (bmEpoch !== bookmarksEpoch) {
       const first = bookmarksEpoch < 0;
@@ -940,6 +966,9 @@
       } else {
         pageHistory = cachedPage;
       }
+      const panel = readSearchPanel(settings);
+      searchContext = panel.search_context;
+      searchAllHits = panel.search_all_hits;
       projectsEpoch = Number(settings.projects_epoch || 0);
       await loadProjects();
       await refreshRoots();
@@ -1710,6 +1739,110 @@
     });
   });
 
+  function focusTreeSearch() {
+    treeSearchInput?.focus();
+    treeSearchInput?.select();
+  }
+
+  function setSearchContext(next: ContextLength) {
+    searchContext = next;
+    persistSearchPanel({ search_context: next, search_all_hits: searchAllHits }, (body) => {
+      void api.patchSettings(body).catch(() => undefined);
+    });
+  }
+
+  function setSearchAllHits(next: boolean) {
+    searchAllHits = next;
+    persistSearchPanel({ search_context: searchContext, search_all_hits: next }, (body) => {
+      void api.patchSettings(body).catch(() => undefined);
+    });
+  }
+
+  function finishPlaceHit() {
+    const pending = placeHit;
+    if (!pending || !selected || docKey(selected) !== pending.key) return;
+    if (isPdfHit(selected)) {
+      if (pending.page) pdfApi?.showPage(pending.page);
+      placeHit = null;
+      return;
+    }
+    const doc = iframeDoc();
+    if (!doc) return;
+    const marks = listMarks;
+    const hit = { before: pending.before, match: pending.match, after: pending.after };
+    const wrapped = marks.length ? ((pending.index % marks.length) + marks.length) % marks.length : -1;
+    let around: ReturnType<typeof markContextFromElement> | null = null;
+    if (wrapped >= 0 && marks[wrapped]) {
+      try {
+        around = markContextFromElement(marks[wrapped]);
+      } catch {
+        around = null;
+      }
+    }
+    let text = '';
+    try {
+      text = buildTextIndex(doc.body ?? doc.documentElement).text;
+    } catch {
+      text = '';
+    }
+    const plan = locateHit({
+      isPdf: false,
+      page: pending.page,
+      index: pending.index,
+      hit,
+      markAtIndex: around,
+      documentText: text,
+    });
+    if (plan.method === 'quote') {
+      const res = fallbackResolution(doc, hit);
+      scrollToResolution(doc, res);
+      const owner = markIndexForRange(marks, res.range);
+      if (owner >= 0) listIndex = reveal(marks, owner, 'list', false);
+      else for (const mark of marks) mark.classList.remove('lhr-find-list-current');
+    }
+    placeHit = null;
+  }
+
+  function openAtHit(file: FileRef, hit: HitSnippet) {
+    const key = `${file.root_id}:${file.rel}`;
+    placeHit = {
+      key,
+      index: hit.index,
+      before: hit.before,
+      match: hit.match,
+      after: hit.after,
+      page: typeof hit.page === 'number' ? hit.page : null,
+    };
+    listQuery = appliedQuery || query.trim();
+    const doc: DocumentHit = {
+      root_id: file.root_id,
+      root_path: file.root_path,
+      rel: file.rel,
+      name: file.name,
+      size: file.size ?? 0,
+      mtime: file.mtime ?? 0,
+    };
+    const same = Boolean(selected) && docKey(selected) === key && (loadedKey === key || openingKey === key);
+    if (!same) {
+      void openDoc(doc);
+      return;
+    }
+    if (isPdfHit(doc)) {
+      if (placeHit.page) pdfApi?.showPage(placeHit.page);
+      const flags = searchFlagKey(treeRegex, treeMatchCase, treeWholeWord);
+      if (countedListQuery !== listQuery.trim() || countedListFlags !== flags) scheduleDocFind(true, 'list');
+      placeHit = null;
+      return;
+    }
+    const flags = searchFlagKey(treeRegex, treeMatchCase, treeWholeWord);
+    if (listMarks.length && !listFinding && countedListQuery === listQuery.trim() && countedListFlags === flags) {
+      listIndex = reveal(listMarks, placeHit.index, 'list', true);
+      finishPlaceHit();
+      return;
+    }
+    scheduleDocFind(true, 'list');
+  }
+
   async function openDoc(doc: DocumentHit) {
     const key = docKey(doc);
     const same =
@@ -2012,6 +2145,7 @@
       pageIndex = 0;
       listMatchCount = 0;
       pageMatchCount = 0;
+      if (gen === docFindGen && placeHit && selected && docKey(selected) === placeHit.key) finishPlaceHit();
       return;
     }
     if (gen !== docFindGen) return;
@@ -2021,10 +2155,13 @@
     pageMatchCount = found.page.length;
     noteFindCounts();
     syncOpenFileMatchCount();
-    const scrollList = Boolean(listMarks.length) && (focusList || !pageQuery.trim());
-    const scrollPage = Boolean(pageMarks.length) && !scrollList;
+    const pendingIndex = placeHit && selected && docKey(selected) === placeHit.key ? placeHit.index : null;
+    const scrollList = Boolean(listMarks.length) && (pendingIndex !== null || focusList || !pageQuery.trim());
+    const scrollPage = Boolean(pageMarks.length) && pendingIndex === null && !scrollList;
     if (listMarks.length) {
-      listIndex = reveal(listMarks, focusList ? 0 : listIndex, 'list', scrollList);
+      // The document-list search highlights list marks. pageMarks is the separate
+      // "Find in page" layer and stays on that box's own query.
+      listIndex = reveal(listMarks, pendingIndex ?? (focusList ? 0 : listIndex), 'list', scrollList);
     } else {
       listIndex = 0;
     }
@@ -2033,6 +2170,7 @@
     } else {
       pageIndex = 0;
     }
+    if (pendingIndex !== null) finishPlaceHit();
   }
 
   function scheduleDocFind(focusList: boolean, which: 'list' | 'page' | 'both') {
@@ -2250,15 +2388,21 @@
     doc.addEventListener('mouseup', onFrameSelectEnd, true);
     doc.addEventListener('keyup', onFrameSelectEnd, true);
     const isCurrent = Boolean(selected && !isPdfHit(selected) && frame.dataset.readyKey === docKey(selected));
+    const placingHtml = Boolean(placeHit && selected && docKey(selected) === placeHit.key);
     let stopHighlights: () => void = () => undefined;
     if (isCurrent) {
       requestAnimationFrame(() => {
         if (iframeDoc() !== doc) return;
-        void resumeReading('html').then(() => {
+        const paint = () => {
           if (iframeDoc() !== doc) return;
           repaintOpenHighlights();
           scheduleStatusCheck();
-        });
+        };
+        if (placingHtml) {
+          paint();
+          return;
+        }
+        void resumeReading('html').then(paint);
       });
       // Pages that rebuild their own content: re-resolve and repaint after it settles.
       stopHighlights = watchHighlights(doc, () => {
@@ -2361,15 +2505,20 @@
   function onPdfReady(root: HTMLElement) {
     pdfRootEl = root;
     heldHtml = null;
+    const placingPdf = placeHit && selected && isPdfHit(selected) && docKey(selected) === placeHit.key ? placeHit : null;
     if (selected && isPdfHit(selected)) {
       loadedKey = docKey(selected);
       if (openingKey === loadedKey) openingKey = null;
       attachPdfReading(root);
-      requestAnimationFrame(() => {
-        void resumeReading('pdf').then(() => scheduleStatusCheck());
-      });
+      if (!placingPdf) {
+        requestAnimationFrame(() => {
+          void resumeReading('pdf').then(() => scheduleStatusCheck());
+        });
+      }
     }
     scheduleDocFind(Boolean(listQuery.trim()), 'both');
+    if (placingPdf?.page) pdfApi?.showPage(placingPdf.page);
+    if (placingPdf) placeHit = null;
   }
 
   function onPdfPageProgress(loaded: number, total: number, src: string) {
@@ -2852,6 +3001,9 @@
             if (query.trim()) void commitTreeSearch();
             else if (listQuery.trim()) commitListSearch();
           }}
+          bindInput={(el) => {
+            treeSearchInput = el;
+          }}
         />
         <div class="muted">
           {#if searching}
@@ -2871,35 +3023,26 @@
       {#if error && !folderDialog}
         <div class="error">{error}</div>
       {/if}
-      <div class="scroll">
-        {#if loading}
-          <div class="empty">Loading…</div>
-        {:else if roots.filter((r) => r.enabled !== false).length === 0}
-          <div class="empty">
-            No folders are enabled. Open the project menu (top left), check a folder, or add one.
-            Documents stay on disk; this app only reads them.
-          </div>
-        {:else if tree.length === 0}
-          <div class="empty">
-            {#if searching}
-              Searching…
-            {:else if appliedQuery}
-              No documents contain that text.
-            {:else}
-              No supported documents in the enabled folders.
-            {/if}
-          </div>
-        {:else}
-          <Tree
-            nodes={tree}
-            {selected}
-            {openingKey}
-            onOpen={openDoc}
-            onPathMenu={(e, node) =>
-              openPathMenu(e, node.root_path, node.rel, node.kind === 'file', node.root_id)}
-          />
-        {/if}
-      </div>
+      <SearchResults
+        nodes={tree}
+        {selected}
+        {openingKey}
+        query={appliedQuery}
+        regex={treeRegex}
+        matchCase={treeMatchCase}
+        wholeWord={treeWholeWord}
+        context={searchContext}
+        allHits={searchAllHits}
+        {loading}
+        noRoots={roots.filter((r) => r.enabled !== false).length === 0}
+        {searching}
+        onContext={setSearchContext}
+        onAllHits={setSearchAllHits}
+        onOpen={openDoc}
+        onOpenHit={openAtHit}
+        onPathMenu={(e, node) => openPathMenu(e, node.root_path, node.rel, node.kind === 'file', node.root_id)}
+        focusSearch={focusTreeSearch}
+      />
       {#if searching && searchWorkers.length}
         <ol class="search-workers">
           {#each searchWorkers as worker (worker.slot)}

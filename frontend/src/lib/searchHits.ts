@@ -1,0 +1,539 @@
+/**
+ * Search-hit list: grouping, paging, cancellation, keyboard movement,
+ * and the "does this mark match the snippet?" check.
+ *
+ * The quote fallback calls findQuote / resolveInDocument. It does not search on its own.
+ */
+import {
+  buildTextIndex,
+  emptyAnchor,
+  findQuote,
+  normalizeSpace,
+  resolveInDocument,
+  textPosAt,
+  type Anchor,
+  type HtmlResolution,
+} from './anchor';
+import type { HitParagraph, HitSnippet, HitsPage, SearchContextLength, TreeNode } from './api';
+
+export type { HitSnippet, HitsPage, SearchContextLength };
+export type ContextLength = SearchContextLength;
+
+export const FILES_PER_PAGE = 50;
+export const HIT_PAGE_LIMIT = 200;
+export const ROW_HEIGHT = 28;
+export const VIRTUAL_OVERSCAN = 8;
+export const PEEK_DEFAULT = 160;
+export const PEEK_MIN = 72;
+export const PEEK_MAX = 420;
+
+const CONTEXT_AGREE = 12;
+const HIT_FOCUS = '.hit-list, .hit-row, .peek-body';
+const HIT_IGNORE = '.peek-collapse, .peek-resize, .hits-toggle, .context-select, .all-hits-toggle';
+
+export type FileRef = {
+  root_id: string;
+  rel: string;
+  name: string;
+  root_path: string;
+  size?: number;
+  mtime?: number;
+  match_count?: number;
+};
+
+export type FileHitState =
+  | { status: 'loading' }
+  | { status: 'ready'; total: number; hits: HitSnippet[] }
+  | { status: 'error' };
+
+export type HitViewStatus = 'idle' | 'loading' | 'partial' | 'ready' | 'error';
+
+export type FlatRow =
+  | { kind: 'head'; key: string; file: FileRef }
+  | { kind: 'hit'; key: string; file: FileRef; hit: HitSnippet }
+  | { kind: 'loading'; key: string; file: FileRef }
+  | { kind: 'error'; key: string; file: FileRef };
+
+export type HitQuery = {
+  q: string;
+  regex: boolean;
+  matchCase: boolean;
+  wholeWord: boolean;
+  context: ContextLength;
+};
+
+export type HitCursor = { fileKey: string; index: number };
+
+export type NavThen = 'first' | 'last' | 'after';
+
+export type NavStep =
+  | { type: 'move'; cursor: HitCursor }
+  | { type: 'load'; fileKey: string; file: FileRef; then: NavThen; afterIndex?: number }
+  | { type: 'stay'; cursor: HitCursor | null };
+
+export type MarkContext = { before: string; match: string; after: string };
+
+export type LocatePlan =
+  | { method: 'mark'; index: number }
+  | { method: 'quote'; start: number; end: number }
+  | { method: 'page'; page: number }
+  | { method: 'none' };
+
+export type SearchPanelSettings = {
+  search_context: ContextLength;
+  search_all_hits: boolean;
+};
+
+export function fileKey(file: { root_id: string; rel: string }): string {
+  return `${file.root_id}:${file.rel}`;
+}
+
+export function fileFromNode(node: TreeNode): FileRef {
+  return {
+    root_id: node.root_id,
+    rel: node.rel,
+    name: node.name,
+    root_path: node.root_path,
+    size: node.size,
+    mtime: node.mtime,
+    match_count: node.match_count,
+  };
+}
+
+/** Files in the same order the tree draws them. */
+export function filesInTree(nodes: TreeNode[]): FileRef[] {
+  const out: FileRef[] = [];
+  const walk = (list: TreeNode[]) => {
+    for (const node of list) {
+      if (node.kind === 'file') out.push(fileFromNode(node));
+      else if (node.children?.length) walk(node.children);
+    }
+  };
+  walk(nodes);
+  return out;
+}
+
+export function queryKey(q: HitQuery): string {
+  return `${q.q}\n${q.regex ? 1 : 0}${q.matchCase ? 1 : 0}${q.wholeWord ? 1 : 0}\n${q.context}`;
+}
+
+export function oneLine(text: string): string {
+  return text.replace(/\s+/g, ' ');
+}
+
+export function hitViewStatus(state: FileHitState | null | undefined): HitViewStatus {
+  if (!state) return 'idle';
+  if (state.status === 'loading') return 'loading';
+  if (state.status === 'error') return 'error';
+  if (state.hits.length < state.total) return 'partial';
+  return 'ready';
+}
+
+/** All-hits rows: a file heading, then its hits, a loading row, or an error. */
+export function groupAllHits(files: FileRef[], states: ReadonlyMap<string, FileHitState>): FlatRow[] {
+  const rows: FlatRow[] = [];
+  for (const file of files) {
+    const key = fileKey(file);
+    rows.push({ kind: 'head', key: `head:${key}`, file });
+    const state = states.get(key);
+    const status = hitViewStatus(state);
+    if (status === 'idle' || status === 'loading') {
+      rows.push({ kind: 'loading', key: `loading:${key}`, file });
+      continue;
+    }
+    if (status === 'error' || !state || state.status !== 'ready') {
+      rows.push({ kind: 'error', key: `error:${key}`, file });
+      continue;
+    }
+    for (const hit of state.hits) {
+      rows.push({ kind: 'hit', key: `hit:${key}:${hit.index}`, file, hit });
+    }
+    if (status === 'partial') rows.push({ kind: 'loading', key: `loading:${key}:more`, file });
+  }
+  return rows;
+}
+
+/** How many files to have loaded after the next page. `loaded` is exclusive. */
+export function nextFileCount(loaded: number, total: number, page = FILES_PER_PAGE): number {
+  if (loaded >= total) return loaded;
+  return Math.min(total, Math.max(0, loaded) + page);
+}
+
+export function virtualSlice(
+  rowCount: number,
+  scrollTop: number,
+  viewport: number,
+  rowHeight = ROW_HEIGHT,
+  overscan = VIRTUAL_OVERSCAN,
+): { start: number; end: number; offset: number; height: number } {
+  const count = Math.max(0, rowCount);
+  const height = count * rowHeight;
+  if (count === 0) return { start: 0, end: 0, offset: 0, height: 0 };
+  const start = Math.max(0, Math.floor(Math.max(0, scrollTop) / rowHeight) - overscan);
+  const visible = Math.ceil(Math.max(rowHeight, viewport) / rowHeight) + overscan * 2;
+  const end = Math.min(count, start + visible);
+  return { start, end, offset: start * rowHeight, height };
+}
+
+export function rowIndexForHit(rows: FlatRow[], key: string, index: number): number {
+  return rows.findIndex((row) => row.kind === 'hit' && fileKey(row.file) === key && row.hit.index === index);
+}
+
+export function hitAfter(hits: HitSnippet[], afterIndex: number, then: NavThen): HitSnippet | null {
+  if (!hits.length) return null;
+  if (then === 'first') return hits[0];
+  if (then === 'last') return hits[hits.length - 1];
+  const at = hits.findIndex((hit) => hit.index === afterIndex);
+  if (at < 0) return hits[0];
+  return hits[at + 1] ?? null;
+}
+
+/**
+ * Move one hit up or down. `hitsFor` returns null when that file's hits are not loaded,
+ * or the hits loaded so far. `isComplete` is false while later pages are still in flight;
+ * stepping off the end of an incomplete file waits on that file instead of skipping ahead.
+ */
+export function stepHit(
+  files: FileRef[],
+  cursor: HitCursor | null,
+  delta: 1 | -1,
+  hitsFor: (file: FileRef) => HitSnippet[] | null,
+  isComplete: (file: FileRef) => boolean = () => true,
+): NavStep {
+  if (!files.length) return { type: 'stay', cursor };
+
+  const walk = (start: number, then: 'first' | 'last'): NavStep => {
+    for (let i = start; i >= 0 && i < files.length; i += delta) {
+      const hits = hitsFor(files[i]);
+      if (!hits || (!hits.length && !isComplete(files[i]))) {
+        return { type: 'load', fileKey: fileKey(files[i]), file: files[i], then };
+      }
+      if (!hits.length) continue;
+      const hit = then === 'first' ? hits[0] : hits[hits.length - 1];
+      return { type: 'move', cursor: { fileKey: fileKey(files[i]), index: hit.index } };
+    }
+    return { type: 'stay', cursor };
+  };
+
+  if (!cursor) return walk(delta > 0 ? 0 : files.length - 1, delta > 0 ? 'first' : 'last');
+
+  const fileIdx = files.findIndex((file) => fileKey(file) === cursor.fileKey);
+  if (fileIdx < 0) return walk(delta > 0 ? 0 : files.length - 1, delta > 0 ? 'first' : 'last');
+
+  const hits = hitsFor(files[fileIdx]);
+  if (!hits) {
+    return {
+      type: 'load',
+      fileKey: cursor.fileKey,
+      file: files[fileIdx],
+      then: delta > 0 ? 'first' : 'last',
+    };
+  }
+  const at = hits.findIndex((hit) => hit.index === cursor.index);
+  if (at >= 0) {
+    const nextAt = at + delta;
+    if (nextAt >= 0 && nextAt < hits.length) {
+      return { type: 'move', cursor: { fileKey: cursor.fileKey, index: hits[nextAt].index } };
+    }
+    if (delta > 0 && nextAt >= hits.length && !isComplete(files[fileIdx])) {
+      return {
+        type: 'load',
+        fileKey: cursor.fileKey,
+        file: files[fileIdx],
+        then: 'after',
+        afterIndex: cursor.index,
+      };
+    }
+  } else if (!isComplete(files[fileIdx])) {
+    return {
+      type: 'load',
+      fileKey: cursor.fileKey,
+      file: files[fileIdx],
+      then: delta > 0 ? 'first' : 'last',
+    };
+  }
+  return walk(fileIdx + delta, delta > 0 ? 'first' : 'last');
+}
+
+export type HitKeyAction = 'prev' | 'next' | 'open' | 'escape' | 'ignore';
+
+export function hitKeyAction(key: string): HitKeyAction {
+  switch (key) {
+    case 'ArrowUp':
+      return 'prev';
+    case 'ArrowDown':
+      return 'next';
+    case 'Enter':
+      return 'open';
+    case 'Escape':
+      return 'escape';
+    default:
+      return 'ignore';
+  }
+}
+
+/** True when the event target is the hit list or the peek body, not a control inside them. */
+export function isHitFocusTarget(target: EventTarget | null): boolean {
+  if (!target || typeof (target as Element).closest !== 'function') return false;
+  const el = target as Element;
+  if (el.closest(HIT_IGNORE)) return false;
+  return Boolean(el.closest(HIT_FOCUS));
+}
+
+/** Abort in-flight hit requests when the query, flags, or context length change. */
+export class HitSession {
+  private controller = new AbortController();
+  private gen = 0;
+  key = '';
+
+  /** Drop every in-flight request, including when the panel goes away. */
+  cancel(): void {
+    this.controller.abort();
+    this.controller = new AbortController();
+    this.gen += 1;
+    this.key = '';
+  }
+
+  begin(next: HitQuery): { generation: number; signal: AbortSignal; changed: boolean } {
+    const key = queryKey(next);
+    if (key === this.key) {
+      return { generation: this.gen, signal: this.controller.signal, changed: false };
+    }
+    this.controller.abort();
+    this.controller = new AbortController();
+    this.gen += 1;
+    this.key = key;
+    return { generation: this.gen, signal: this.controller.signal, changed: true };
+  }
+
+  current(generation: number): boolean {
+    return generation === this.gen && !this.controller.signal.aborted;
+  }
+
+  get generation(): number {
+    return this.gen;
+  }
+
+  get signal(): AbortSignal {
+    return this.controller.signal;
+  }
+}
+
+export function isAbortError(err: unknown): boolean {
+  return (
+    (err instanceof DOMException && err.name === 'AbortError') ||
+    (err instanceof Error && err.name === 'AbortError')
+  );
+}
+
+/** Resolve `pending` only when this generation is still the current query. */
+export async function acceptHits<T>(
+  session: HitSession,
+  generation: number,
+  pending: Promise<T>,
+): Promise<T | null> {
+  try {
+    const value = await pending;
+    if (!session.current(generation)) return null;
+    return value;
+  } catch (err) {
+    if (isAbortError(err) || !session.current(generation)) return null;
+    throw err;
+  }
+}
+
+/** Page through /api/hits until `total` is in hand. `onPage` sees each accumulated page. */
+export async function collectHits(
+  loadPage: (offset: number, limit: number) => Promise<HitsPage>,
+  onPage: (hits: HitSnippet[], total: number) => void,
+  signal?: AbortSignal,
+): Promise<void> {
+  const all: HitSnippet[] = [];
+  let total = Number.POSITIVE_INFINITY;
+  let offset = 0;
+  while (offset < total) {
+    if (signal?.aborted) return;
+    const page = await loadPage(offset, HIT_PAGE_LIMIT);
+    if (signal?.aborted) return;
+    total = Number.isFinite(page.total) ? page.total : all.length + page.hits.length;
+    if (!page.hits.length) {
+      onPage(all.slice(), total);
+      return;
+    }
+    all.push(...page.hits);
+    onPage(all.slice(), total);
+    offset = all.length;
+    if (all.length >= total) return;
+  }
+}
+
+export function normalizeContext(value: unknown): ContextLength {
+  if (typeof value === 'string') {
+    const key = value.trim().toLowerCase();
+    if (key === 'short' || key === 'medium' || key === 'long') return key;
+  }
+  return 'medium';
+}
+
+export function normalizeAllHits(value: unknown): boolean {
+  return value === true;
+}
+
+export function readSearchPanel(
+  raw: { search_context?: unknown; search_all_hits?: unknown } | null | undefined,
+): SearchPanelSettings {
+  return {
+    search_context: normalizeContext(raw?.search_context),
+    search_all_hits: normalizeAllHits(raw?.search_all_hits),
+  };
+}
+
+/** Body for PATCH /api/settings. Epoch fields are not included. */
+export function searchPanelPatch(panel: SearchPanelSettings): SearchPanelSettings {
+  return {
+    search_context: normalizeContext(panel.search_context),
+    search_all_hits: panel.search_all_hits === true,
+  };
+}
+
+/**
+ * Save the search panel on the server. `storage` is accepted so a test can prove
+ * these keys are never written to localStorage (pywebview private mode wipes it).
+ */
+export function persistSearchPanel(
+  panel: SearchPanelSettings,
+  save: (body: SearchPanelSettings) => void,
+  storage?: { setItem: (key: string, value: string) => void },
+): void {
+  void storage;
+  save(searchPanelPatch(panel));
+}
+
+export function clampPeekHeight(height: number, max = PEEK_MAX): number {
+  if (!Number.isFinite(height)) return PEEK_DEFAULT;
+  return Math.round(Math.min(max, Math.max(PEEK_MIN, height)));
+}
+
+export function splitParagraph(
+  paragraph: string,
+  start: number,
+  end: number,
+): { before: string; match: string; after: string } {
+  const a = Math.max(0, Math.min(Number.isFinite(start) ? start : 0, paragraph.length));
+  const b = Math.max(a, Math.min(Number.isFinite(end) ? end : a, paragraph.length));
+  return { before: paragraph.slice(0, a), match: paragraph.slice(a, b), after: paragraph.slice(b) };
+}
+
+export function paragraphParts(body: HitParagraph | null): { before: string; match: string; after: string } | null {
+  if (!body) return null;
+  return splitParagraph(body.paragraph || '', body.match_start, body.match_end);
+}
+
+function sharedTail(a: string, b: string): number {
+  let n = 0;
+  while (n < a.length && n < b.length && a[a.length - 1 - n] === b[b.length - 1 - n]) n += 1;
+  return n;
+}
+
+function sharedHead(a: string, b: string): number {
+  let n = 0;
+  while (n < a.length && n < b.length && a[n] === b[n]) n += 1;
+  return n;
+}
+
+function edgeAgrees(hitSide: string, markSide: string, edge: 'start' | 'end'): boolean {
+  const hit = normalizeSpace(hitSide).trim();
+  const mark = normalizeSpace(markSide).trim();
+  if (!hit) return true;
+  if (!mark) return false;
+  const shared = edge === 'end' ? sharedTail(mark, hit) : sharedHead(mark, hit);
+  return shared >= Math.min(CONTEXT_AGREE, hit.length, mark.length);
+}
+
+/** The mark's neighbours agree with the server snippet's before/after text. */
+export function contextsAgree(
+  hit: { before: string; after: string },
+  mark: { before: string; after: string },
+): boolean {
+  return edgeAgrees(hit.before, mark.before, 'end') && edgeAgrees(hit.after, mark.after, 'start');
+}
+
+export function hitFallbackAnchor(hit: { before: string; match: string; after: string }): Anchor {
+  return {
+    ...emptyAnchor(),
+    quote: normalizeSpace(hit.match).trim(),
+    prefix: normalizeSpace(hit.before),
+    suffix: normalizeSpace(hit.after),
+  };
+}
+
+/**
+ * Prefer mark `index` when its surrounding text matches the hit.
+ * Otherwise locate the quote with findQuote (prefix = before, suffix = after).
+ * PDFs use the page number and do not search the text.
+ */
+export function locateHit(args: {
+  isPdf: boolean;
+  page?: number | null;
+  index: number;
+  hit: { before: string; match: string; after: string };
+  markAtIndex: MarkContext | null;
+  documentText?: string;
+}): LocatePlan {
+  if (args.isPdf) {
+    if (args.page && args.page > 0) return { method: 'page', page: args.page };
+    return { method: 'none' };
+  }
+  const mark = args.markAtIndex;
+  const sameMatch =
+    !!mark && normalizeSpace(mark.match).trim() === normalizeSpace(args.hit.match).trim();
+  if (mark && sameMatch && contextsAgree(args.hit, mark)) {
+    return { method: 'mark', index: args.index };
+  }
+  const anchor = hitFallbackAnchor(args.hit);
+  const found = findQuote(args.documentText ?? '', anchor.quote, anchor.prefix, anchor.suffix, null);
+  if (found) return { method: 'quote', start: found.start, end: found.end };
+  return { method: 'none' };
+}
+
+/** Quote lookup from the bookmark anchor module. Not a second search implementation. */
+export function fallbackResolution(
+  doc: Document,
+  hit: { before: string; match: string; after: string },
+): HtmlResolution {
+  return resolveInDocument(doc, 'passage', hitFallbackAnchor(hit), null);
+}
+
+/** Before/after text of a find mark, taken from the same normalised text index findQuote uses. */
+export function markContextFromElement(mark: HTMLElement, radius = 250): MarkContext {
+  const doc = mark.ownerDocument;
+  const fallback = normalizeSpace(mark.textContent || '').trim();
+  if (!doc?.body && !doc?.documentElement) return { before: '', match: fallback, after: '' };
+  const root = doc.body ?? doc.documentElement;
+  const index = buildTextIndex(root);
+  const range = doc.createRange();
+  try {
+    range.selectNodeContents(mark);
+  } catch {
+    return { before: '', match: fallback, after: '' };
+  }
+  const start = textPosAt(index, range.startContainer, range.startOffset);
+  const end = Math.max(start, textPosAt(index, range.endContainer, range.endOffset));
+  return {
+    before: index.text.slice(Math.max(0, start - radius), start),
+    match: index.text.slice(start, end) || fallback,
+    after: index.text.slice(end, end + radius),
+  };
+}
+
+export function markIndexForRange(marks: HTMLElement[], range: Range | null): number {
+  if (!range) return -1;
+  return marks.findIndex((mark) => {
+    try {
+      if (typeof range.intersectsNode === 'function' && range.intersectsNode(mark)) return true;
+      return mark.contains(range.startContainer);
+    } catch {
+      return false;
+    }
+  });
+}

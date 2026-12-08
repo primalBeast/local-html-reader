@@ -26,6 +26,7 @@
     search(layer: PdfFindLayer, query: string, flags: PdfFindFlags): void;
     again(layer: PdfFindLayer, previous: boolean): void;
     clear(layer: PdfFindLayer): void;
+    showPage(page: number): void;
   };
 
   let {
@@ -470,6 +471,21 @@
             eventBus?.dispatch('findbarclose', { source: host });
           }
           report(layer, 0, 0, false);
+        });
+      },
+      showPage(page: number) {
+        const n = Math.max(1, Math.floor(Number(page)) || 1);
+        whenReady(() => {
+          const view = pdfViewer as (PDFViewer & {
+            currentPageNumber?: number;
+            scrollPageIntoView?: (args: { pageNumber: number }) => void;
+          }) | null;
+          if (!view) return;
+          if (typeof view.scrollPageIntoView === 'function') {
+            view.scrollPageIntoView({ pageNumber: n });
+            return;
+          }
+          view.currentPageNumber = n;
         });
       },
     };

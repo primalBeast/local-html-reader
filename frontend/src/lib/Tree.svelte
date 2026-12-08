@@ -1,5 +1,6 @@
 <script lang="ts">
   import { nodeToHit, type DocumentHit, type TreeNode } from './api';
+  import { oneLine, type HitSnippet, type HitViewStatus } from './searchHits';
 
   let {
     nodes,
@@ -7,12 +8,30 @@
     openingKey = null,
     onOpen,
     onPathMenu,
+    hitsActive = false,
+    hitEpoch = 0,
+    isExpandedHits = () => false,
+    hitStatus = () => 'idle' as HitViewStatus,
+    hitsFor = () => [] as HitSnippet[],
+    selectedHitKey = null,
+    onToggleHits = () => undefined,
+    onOpenHit = () => undefined,
+    onHitKeydown = () => undefined,
   }: {
     nodes: TreeNode[];
     selected: DocumentHit | null;
     openingKey?: string | null;
     onOpen: (doc: DocumentHit) => void;
     onPathMenu?: (event: MouseEvent, node: TreeNode) => void;
+    hitsActive?: boolean;
+    hitEpoch?: number;
+    isExpandedHits?: (node: TreeNode) => boolean;
+    hitStatus?: (node: TreeNode) => HitViewStatus;
+    hitsFor?: (node: TreeNode) => HitSnippet[];
+    selectedHitKey?: string | null;
+    onToggleHits?: (node: TreeNode) => void;
+    onOpenHit?: (node: TreeNode, hit: HitSnippet) => void;
+    onHitKeydown?: (event: KeyboardEvent) => void;
   } = $props();
 
   let collapsed = $state<Record<string, boolean>>({});
@@ -113,6 +132,7 @@
   }
 
   function onTreeKeydown(event: KeyboardEvent) {
+    if (event.target instanceof Element && event.target.closest('.hit-list, .hit-row, .peek-pane')) return;
     if (event.key === 'ArrowDown') {
       event.preventDefault();
       moveSelection(1);
@@ -167,28 +187,70 @@
         {@render branch(node.children, depth + 1)}
       {/if}
     {:else}
-      <button
-        class="tree-row file"
-        class:active={isSelected(node)}
-        type="button"
-        tabindex="-1"
-        role="treeitem"
-        aria-selected={isSelected(node)}
-        style={`padding-left: ${node.match_count ? 4 : 24 + depth * 14}px`}
-        onclick={() => openFile(node)}
-        oncontextmenu={(e) => onPathMenu?.(e, node)}
-        title={`${node.rel} (${formatMb(node.size)})${node.match_count ? `, ${node.match_count} matches` : ''}`}
-      >
-        {#if node.match_count}
-          <span class="file-matches">{node.match_count}</span>
-          <span class="file-indent" style={`width: ${depth * 14}px`}></span>
+      <div class="tree-file" class:with-hits={hitsActive}>
+        {#if hitsActive}
+          <button
+            class="hits-toggle"
+            type="button"
+            tabindex="-1"
+            aria-expanded={isExpandedHits(node)}
+            aria-label={isExpandedHits(node) ? 'Hide hits' : 'Show hits'}
+            onclick={(e) => {
+              e.stopPropagation();
+              onToggleHits(node);
+            }}
+          >{isExpandedHits(node) ? '▾' : '▸'}</button>
         {/if}
-        <span class="file-name">{node.name}</span>
-        {#if openingKey === `${node.root_id}:${node.rel}`}
-          <span class="file-open-spinner" role="status" aria-label="Loading file"></span>
-        {/if}
-        <span class="file-size">{formatMb(node.size)}</span>
-      </button>
+        <button
+          class="tree-row file"
+          class:active={isSelected(node)}
+          type="button"
+          tabindex="-1"
+          role="treeitem"
+          aria-selected={isSelected(node)}
+          style={`padding-left: ${node.match_count ? 4 : 24 + depth * 14}px`}
+          onclick={() => openFile(node)}
+          oncontextmenu={(e) => onPathMenu?.(e, node)}
+          title={`${node.rel} (${formatMb(node.size)})${node.match_count ? `, ${node.match_count} matches` : ''}`}
+        >
+          {#if node.match_count}
+            <span class="file-matches">{node.match_count}</span>
+            <span class="file-indent" style={`width: ${depth * 14}px`}></span>
+          {/if}
+          <span class="file-name">{node.name}</span>
+          {#if openingKey === `${node.root_id}:${node.rel}`}
+            <span class="file-open-spinner" role="status" aria-label="Loading file"></span>
+          {/if}
+          <span class="file-size">{formatMb(node.size)}</span>
+        </button>
+      </div>
+      {#if hitsActive && isExpandedHits(node)}
+        <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+        <div class="hit-list" role="group" aria-label={`Hits in ${node.name}`} data-epoch={hitEpoch} onkeydown={onHitKeydown}>
+          {#if hitStatus(node) === 'loading' || hitStatus(node) === 'idle'}
+            <div class="hits-loading" role="status">Loading hits…</div>
+          {:else if hitStatus(node) === 'error'}
+            <div class="hits-error">Couldn't load hits.</div>
+          {:else}
+            {#each hitsFor(node) as hit (hit.index)}
+              <button
+                type="button"
+                class="hit-row"
+                class:active={selectedHitKey === `${node.root_id}:${node.rel}:${hit.index}`}
+                data-hit-key={`${node.root_id}:${node.rel}:${hit.index}`}
+                title={`${hit.before}${hit.match}${hit.after}`}
+                onclick={() => onOpenHit(node, hit)}
+              >
+                <span class="hit-snippet">{oneLine(hit.before)}<span class="hit-match">{oneLine(hit.match)}</span>{oneLine(hit.after)}</span>
+                {#if hit.page != null}<span class="hit-page">{hit.page}</span>{/if}
+              </button>
+            {/each}
+            {#if hitStatus(node) === 'partial'}
+              <div class="hits-loading" role="status">Loading hits…</div>
+            {/if}
+          {/if}
+        </div>
+      {/if}
     {/if}
   {/each}
 {/snippet}

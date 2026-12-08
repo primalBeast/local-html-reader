@@ -90,7 +90,7 @@
   }
 
   function isDocumentListTarget(target: EventTarget | null): boolean {
-    return target instanceof Element && Boolean(target.closest('.tree, .search-workers'));
+    return target instanceof Element && Boolean(target.closest('.tree, .search-workers, .hit-list, .hit-row, .peek-pane, .search-hit-tools, .search-results'));
   }
 
   function closeIfOutside(target: EventTarget | null) {
