@@ -187,6 +187,117 @@ def test_install_keeps_native_tls():
     assert "--system-certs" not in text
 
 
+def _label_body(text: str, start: str, end: str) -> str:
+    """Body of a batch label, from the line after :start through the line before :end."""
+    match = re.search(rf"(?m)^:{re.escape(start)}\b", text)
+    assert match, f"missing label :{start}"
+    rest = text[match.end() :]
+    end_match = re.search(rf"(?m)^:{re.escape(end)}\b", rest)
+    assert end_match, f"missing label :{end} after :{start}"
+    return rest[: end_match.start()]
+
+
+def test_install_falls_back_when_application_control_blocks_uv_python():
+    """Error 4551 is Smart App Control / WDAC blocking uv's unsigned Python.
+
+    cmd.exe cannot run here, so this pins the fallback: detect 4551, prefer a
+    signed Python 3.12+, optionally install Python.Python.3.12 with winget,
+    drop the partial .venv, and retry uv sync without downloading a Python.
+    """
+    text = _text("install.cmd")
+    code = "\n".join(_code_lines("install.cmd"))
+
+    handler = _label_body(text, "uv_sync_app_control", "find_signed_python312")
+    assert 'findstr /C:"4551" /C:"Application Control" "%STEP_OUT%"' in handler
+    assert "if errorlevel 1 exit /b 1" in handler
+    assert "Application Control blocked uv's Python, error 4551." in handler
+
+    # A non-4551 failure still uses the original message and summary exit.
+    main = text[: re.search(r"(?m)^:say\b", text).start()]
+    assert 'call :run "%UV_EXE%" sync --native-tls' in main
+    assert "call :uv_sync_app_control" in main
+    assert 'call :say "[FAIL] uv sync failed."' in main
+    assert main.index("call :uv_sync_app_control") < main.index('call :say "[FAIL] uv sync failed."')
+    fail_tail = main.split('call :say "[FAIL] uv sync failed."', 1)[1]
+    assert 'set "FAILED=1"' in fail_tail
+    assert "goto :summary" in fail_tail
+
+    finder = _label_body(text, "find_signed_python312", "try_py_tag")
+    py_order = [
+        "call :try_py_tag 3.12",
+        "call :try_py_tag 3.13",
+        "call :try_py_tag 3.14",
+        r"%LOCALAPPDATA%\Programs\Python\Python312\python.exe",
+        r"%LOCALAPPDATA%\Programs\Python\Python313\python.exe",
+        r"%LOCALAPPDATA%\Programs\Python\Python314\python.exe",
+        r"C:\Program Files\Python312\python.exe",
+        r"C:\Program Files\Python313\python.exe",
+        r"C:\Program Files\Python314\python.exe",
+    ]
+    positions = [finder.index(item) for item in py_order]
+    assert positions == sorted(positions)
+    assert 'py -%PY_TAG% -c "import sys;print(sys.executable)"' in _label_body(
+        text, "try_py_tag", "try_signed_python"
+    )
+
+    # Python 3.10 / 3.11 and a Python31* glob must not be treated as 3.12+.
+    assert "Python310" not in text
+    assert "Python311" not in text
+    assert "Python31*" not in text
+    assert not re.search(r"Python3\d?\*", code)
+    assert "3.10" not in code
+    assert "3.11" not in code
+    assert "py -3.10" not in text
+    assert "py -3.11" not in text
+
+    checker = _label_body(text, "try_signed_python", "winget_python312")
+    assert r'findstr /I /C:"\WindowsApps\"' in checker
+    assert "Skipping WindowsApps Python stub" in checker
+    assert '"%PY_CANDIDATE%" --version' in checker
+    assert 'sys.version_info>=(3,12)' in checker
+    assert checker.index('"%PY_CANDIDATE%" --version') < checker.index("sys.version_info>=(3,12)")
+    for line in _code_lines("install.cmd"):
+        lowered = line.lower()
+        if "windowsapps" not in lowered:
+            continue
+        assert (
+            "winget.exe" in lowered or "findstr" in lowered or "call :say" in lowered
+        ), line
+
+    winget = _label_body(text, "winget_python312", "uv_sync_retry_system")
+    # `where winget` is not used: where fails when PATHEXT is damaged.
+    assert not re.search(r"(?i)(^|[\s(&])where(\.exe)?\s", "\n".join(_code_lines("install.cmd")))
+    assert r"%LOCALAPPDATA%\Microsoft\WindowsApps\winget.exe" in winget
+    assert "winget --version" in winget
+    assert (
+        "install --id Python.Python.3.12 -e --source winget "
+        "--accept-package-agreements --accept-source-agreements"
+    ) in winget
+    assert r"%LOCALAPPDATA%\Programs\Python\Python312\python.exe" in winget
+    assert r"C:\Program Files\Python312\python.exe" in winget
+    assert "Python313" not in winget
+    assert "Python314" not in winget
+
+    retry = _label_body(text, "uv_sync_retry_system", "uv_sync_system_failed")
+    assert 'if exist ".venv" rd /s /q ".venv"' in retry
+    assert 'set "UV_PYTHON_DOWNLOADS=never"' in retry
+    assert (
+        'call :run "%UV_EXE%" sync --native-tls --python-preference only-system --python "%SIGNED_PYTHON%"'
+        in retry
+    )
+    assert retry.index('set "UV_PYTHON_DOWNLOADS=never"') < retry.index("--python-preference only-system")
+    assert "--system-certs" not in retry
+
+    failed = _label_body(text, "uv_sync_system_failed", "uv_sync_need_python_org")
+    assert 'set "UV_PYTHON_DOWNLOADS="' in failed
+    assert "goto :uv_sync_need_python_org" in failed
+
+    message = text.split("\n:uv_sync_need_python_org", 1)[1]
+    assert "https://www.python.org/downloads/windows/" in message
+    assert "re-run install.cmd" in message
+    assert text.count("goto :uv_sync_need_python_org") >= 2
+
+
 def test_make_release_zip_uses_git_archive():
     text = _text("scripts/make-release-zip.cmd")
     assert "git archive" in text

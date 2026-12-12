@@ -113,6 +113,20 @@
 
       <article>
         <div class="row">
+          <h2>Install when Application Control blocks uv</h2>
+          <span class="chip">install-4551</span>
+          <span class="date">2026-12-12</span>
+        </div>
+        <ul>
+          <li><strong>Error 4551.</strong> On some work PCs, Windows Smart App Control or Application Control blocks the unsigned Python that uv downloads. install.cmd notices that failure and tries a signed Python 3.12 or newer instead.</li>
+          <li>It looks for Python 3.12, 3.13, or 3.14 from the py launcher and the usual install folders. It skips the Windows Store stub under WindowsApps, and it does not accept Python 3.10 or 3.11.</li>
+          <li>If none of those is installed and winget is available, it installs the official Python 3.12 package, deletes the half-built <code>.venv</code>, and runs <code>uv sync --native-tls</code> again with that Python.</li>
+          <li>If winget is missing or that retry fails, install.cmd tells you to install Python 3.12 or newer from <a href="https://www.python.org/downloads/windows/">python.org</a> and run install.cmd again. The steps are written to <code>install.log</code>.</li>
+        </ul>
+      </article>
+
+      <article>
+        <div class="row">
           <h2>Search hits in context</h2>
           <span class="chip">20a9778</span>
           <span class="date">2026-12-07</span>

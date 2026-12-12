@@ -66,11 +66,13 @@ call :say "[..] Installing Python 3.12+ and app dependencies with uv sync --nati
 call :say "     This can take a few minutes the first time."
 set "STEP=uv sync"
 call :run "%UV_EXE%" sync --native-tls
-if errorlevel 1 (
-  call :say "[FAIL] uv sync failed."
-  set "FAILED=1"
-  goto :summary
-)
+if not errorlevel 1 goto :uv_sync_ok
+call :uv_sync_app_control
+if not errorlevel 1 goto :uv_sync_ok
+call :say "[FAIL] uv sync failed."
+set "FAILED=1"
+goto :summary
+:uv_sync_ok
 call :say "[OK]   uv sync finished"
 call :say ""
 
@@ -323,3 +325,133 @@ if exist "%PS%" (
 >> "%LOG%" echo PATH=%PATH%
 call :say "-------------------------------------"
 exit /b 0
+:uv_sync_app_control
+rem uv sync failed. Smart App Control or WDAC can block uv's unsigned Python
+rem with os error 4551, "An Application Control policy has blocked this file".
+rem Any other failure keeps the normal install failure path.
+findstr /C:"4551" /C:"Application Control" "%STEP_OUT%" >nul
+if errorlevel 1 exit /b 1
+call :say "[WARN] Application Control blocked uv's Python, error 4551."
+call :say "       Looking for a signed system Python 3.12 or newer."
+call :find_signed_python312
+if defined SIGNED_PYTHON goto :uv_sync_retry_system
+call :say "[..] No signed Python 3.12+ was found yet. Trying winget."
+call :winget_python312
+if defined SIGNED_PYTHON goto :uv_sync_retry_system
+goto :uv_sync_need_python_org
+
+:find_signed_python312
+rem Only 3.12, 3.13, and 3.14. Do not glob: 3.10 and 3.11 are too old.
+rem Never accept the Windows Store stub. Its path contains \WindowsApps\.
+set "SIGNED_PYTHON="
+call :try_py_tag 3.12
+if defined SIGNED_PYTHON exit /b 0
+call :try_py_tag 3.13
+if defined SIGNED_PYTHON exit /b 0
+call :try_py_tag 3.14
+if defined SIGNED_PYTHON exit /b 0
+call :try_signed_python "%LOCALAPPDATA%\Programs\Python\Python312\python.exe"
+if defined SIGNED_PYTHON exit /b 0
+call :try_signed_python "%LOCALAPPDATA%\Programs\Python\Python313\python.exe"
+if defined SIGNED_PYTHON exit /b 0
+call :try_signed_python "%LOCALAPPDATA%\Programs\Python\Python314\python.exe"
+if defined SIGNED_PYTHON exit /b 0
+call :try_signed_python "C:\Program Files\Python312\python.exe"
+if defined SIGNED_PYTHON exit /b 0
+call :try_signed_python "C:\Program Files\Python313\python.exe"
+if defined SIGNED_PYTHON exit /b 0
+call :try_signed_python "C:\Program Files\Python314\python.exe"
+exit /b 0
+
+:try_py_tag
+rem %1 is 3.12, 3.13, or 3.14. py prints that interpreter's exe path.
+set "PY_TAG=%~1"
+set "PY_EXE_FILE=%TEMP%\lhr-py-exe.txt"
+del "%PY_EXE_FILE%" >nul 2>&1
+py -%PY_TAG% -c "import sys;print(sys.executable)" > "%PY_EXE_FILE%" 2>nul
+if errorlevel 1 goto :try_py_tag_done
+if not exist "%PY_EXE_FILE%" goto :try_py_tag_done
+set "PY_LAUNCHED="
+set /p PY_LAUNCHED=<"%PY_EXE_FILE%"
+if not defined PY_LAUNCHED goto :try_py_tag_done
+call :try_signed_python "%PY_LAUNCHED%"
+:try_py_tag_done
+del "%PY_EXE_FILE%" >nul 2>&1
+exit /b 0
+
+:try_signed_python
+rem %1 is a python.exe path. Sets SIGNED_PYTHON when it runs and is Python 3.12+.
+set "PY_CANDIDATE=%~1"
+if not defined PY_CANDIDATE exit /b 1
+if not exist "%PY_CANDIDATE%" exit /b 1
+echo "%PY_CANDIDATE%" > "%TEMP%\lhr-py-path.txt"
+findstr /I /C:"\WindowsApps\" "%TEMP%\lhr-py-path.txt" >nul
+if errorlevel 1 goto :try_signed_python_notstub
+del "%TEMP%\lhr-py-path.txt" >nul 2>&1
+call :say "     Skipping WindowsApps Python stub: %PY_CANDIDATE%"
+exit /b 1
+:try_signed_python_notstub
+del "%TEMP%\lhr-py-path.txt" >nul 2>&1
+"%PY_CANDIDATE%" --version > "%TEMP%\lhr-py-ver.txt" 2>&1
+if errorlevel 1 goto :try_signed_python_dead
+"%PY_CANDIDATE%" -c "import sys;sys.exit(0 if sys.version_info>=(3,12) else 1)" >nul 2>&1
+if errorlevel 1 goto :try_signed_python_old
+set "SIGNED_PYTHON=%PY_CANDIDATE%"
+call :say "[OK]   Signed Python 3.12+: %SIGNED_PYTHON%"
+>> "%LOG%" echo --- python --version "%SIGNED_PYTHON%"
+type "%TEMP%\lhr-py-ver.txt" >> "%LOG%"
+del "%TEMP%\lhr-py-ver.txt" >nul 2>&1
+exit /b 0
+:try_signed_python_dead
+call :say "     Python would not run: %PY_CANDIDATE%"
+del "%TEMP%\lhr-py-ver.txt" >nul 2>&1
+exit /b 1
+:try_signed_python_old
+call :say "     Python is older than 3.12: %PY_CANDIDATE%"
+del "%TEMP%\lhr-py-ver.txt" >nul 2>&1
+exit /b 1
+
+:winget_python312
+rem Official PSF-signed Python 3.12. Probe winget.exe itself: `where` misses it
+rem when PATHEXT is damaged. PATH is not refreshed in this cmd window, so the
+rem new python.exe is read from its install folder.
+set "WINGET=%LOCALAPPDATA%\Microsoft\WindowsApps\winget.exe"
+set "STEP=winget --version"
+call :run "%WINGET%" --version
+if errorlevel 1 goto :winget_python312_missing
+goto :winget_python312_install
+:winget_python312_missing
+call :say "     winget is not available."
+exit /b 1
+:winget_python312_install
+call :say "[..] Installing official Python 3.12 with winget, Python.Python.3.12."
+set "STEP=winget install Python.Python.3.12"
+call :run "%WINGET%" install --id Python.Python.3.12 -e --source winget --accept-package-agreements --accept-source-agreements
+if errorlevel 1 call :say "     winget install did not report success. Checking the usual Python 3.12 folders."
+call :try_signed_python "%LOCALAPPDATA%\Programs\Python\Python312\python.exe"
+if defined SIGNED_PYTHON exit /b 0
+call :try_signed_python "C:\Program Files\Python312\python.exe"
+exit /b 0
+
+:uv_sync_retry_system
+rem Reached by goto from :uv_sync_app_control, so exit /b returns to that caller.
+call :say "[..] Removing any partial .venv and retrying uv sync with %SIGNED_PYTHON%"
+if exist ".venv" call :say "     Deleting the partial .venv"
+if exist ".venv" rd /s /q ".venv"
+call :say "     Retrying with UV_PYTHON_DOWNLOADS=never and the signed Python."
+set "UV_PYTHON_DOWNLOADS=never"
+set "STEP=uv sync system python"
+call :run "%UV_EXE%" sync --native-tls --python-preference only-system --python "%SIGNED_PYTHON%"
+if errorlevel 1 goto :uv_sync_system_failed
+set "UV_PYTHON_DOWNLOADS="
+call :say "[OK]   uv sync finished with the signed Python."
+exit /b 0
+:uv_sync_system_failed
+set "UV_PYTHON_DOWNLOADS="
+call :say "[FAIL] uv sync with the signed Python failed."
+goto :uv_sync_need_python_org
+
+:uv_sync_need_python_org
+call :say "[FAIL] Could not install with a signed Python 3.12 or newer."
+call :say "       Install Python 3.12 or newer from https://www.python.org/downloads/windows/ and re-run install.cmd."
+exit /b 1
