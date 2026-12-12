@@ -3,13 +3,22 @@ import { findQuote } from './anchor';
 import type { TreeNode } from './api';
 import {
   FILES_PER_PAGE,
+  CAPPED_HITS_NOTE,
   PANEL_HIT_CAP,
+  ROW_BEFORE_CHARS,
   HitSession,
   acceptHits,
+  appendHitPage,
   collectHits,
   contextsAgree,
   displayHitText,
+  expandedAfterQuery,
   fileKey,
+  hitRowTitle,
+  mergeHitPage,
+  queryTransition,
+  rowBeforeChars,
+  showMoreFor,
   createPeekSaver,
   EXPAND_ALL_CONCURRENCY,
   collapseAllState,
@@ -417,18 +426,36 @@ describe('panel hit cap', () => {
     expect(hitsFillPanel({ hits: many(12), total: 40 })).toBe(false);
   });
 
-  it('words the note as remaining N, and N+ when the server count is capped', () => {
-    expect(remainingHitsLabel(32000, true)).toBe('Open the file to see the remaining 31800+');
-    expect(remainingHitsLabel(500, false)).toBe('Open the file to see the remaining 300');
-    expect(remainingHitsLabel(201, true)).toBe('Open the file to see the remaining 1+');
+  it('words Show more as a full page, a short page, or a capped page', () => {
+    expect(remainingHitsLabel(32000, true)).toBe('Show 200 more (31800+ remaining)');
+    expect(remainingHitsLabel(500, false)).toBe('Show 200 more (300 remaining)');
+    expect(remainingHitsLabel(400, false)).toBe('Show 200 more (200 remaining)');
+    expect(remainingHitsLabel(201, true)).toBe('Show 1 more');
+    expect(remainingHitsLabel(201, false)).toBe('Show 1 more');
     expect(remainingHitsLabel(200, false)).toBeNull();
     expect(remainingHitsLabel(200, true)).toBeNull();
     expect(remainingHitsLabel(0, false)).toBeNull();
+    expect(showMoreFor({ hits: many(200), total: 32000, capped: true })).toMatchObject({
+      action: 'more',
+      label: 'Show 200 more (31800+ remaining)',
+      offset: 200,
+      limit: 200,
+    });
+    expect(showMoreFor({ hits: many(200), total: 500, capped: false })).toMatchObject({
+      label: 'Show 200 more (300 remaining)',
+      offset: 200,
+      limit: 200,
+    });
+    expect(showMoreFor({ hits: many(400), total: 450, capped: false })).toMatchObject({
+      label: 'Show 50 more',
+      offset: 400,
+      limit: 50,
+    });
   });
 
-  it('adds one note row per over-cap file in the all-hits list', () => {
+  it('adds one Show more row per file that still has hits, in the all-hits list', () => {
     const states = new Map<string, FileHitState>([
-      [fileKey(files[0]), { status: 'ready', total: 32000, hits: many(240), capped: true }],
+      [fileKey(files[0]), { status: 'ready', total: 32000, hits: many(200), capped: true }],
       [fileKey(files[1]), { status: 'ready', total: 3, hits: [snip(0), snip(1), snip(2)] }],
     ]);
     const rows = groupAllHits(files, states);
@@ -439,8 +466,10 @@ describe('panel hit cap', () => {
     expect(notes).toHaveLength(1);
     expect(notes[0]).toMatchObject({
       kind: 'more',
+      action: 'more',
       file: { rel: 'a.html' },
-      label: 'Open the file to see the remaining 31800+',
+      label: 'Show 200 more (31800+ remaining)',
+      loading: false,
     });
     const noteAt = rows.findIndex((row) => row.kind === 'more');
     expect(rows[noteAt - 1]).toMatchObject({ kind: 'hit', hit: { index: 199 } });
@@ -449,14 +478,15 @@ describe('panel hit cap', () => {
     expect(rowIndexForHit(rows, fileKey(files[1]), 0)).toBe(noteAt + 2);
   });
 
-  it('moves Down from hit 200 to the next file and Up back, skipping the note', () => {
+  it('lands Down on Show more, then walks appended hits, and Enter loads more', () => {
     const loaded = new Map<string, HitSnippet[]>([
-      [fileKey(files[0]), many(250)],
+      [fileKey(files[0]), many(200)],
       [fileKey(files[1]), [snip(0), snip(4)]],
     ]);
     const hitsFor = (item: FileRef) => loaded.get(fileKey(item)) ?? null;
+    const hasMore = (item: FileRef) => item.rel === 'a.html';
     const rows = groupAllHits(files, new Map([
-      [fileKey(files[0]), { status: 'ready', total: 250, hits: many(250) }],
+      [fileKey(files[0]), { status: 'ready', total: 450, hits: many(200) }],
       [fileKey(files[1]), { status: 'ready', total: 2, hits: [snip(0), snip(4)] }],
     ]));
     const noteAt = rows.findIndex((row) => row.kind === 'more');
@@ -466,28 +496,109 @@ describe('panel hit cap', () => {
     expect(noteAt).toBe(from + 1);
     expect(to).toBeGreaterThan(noteAt);
 
-    const down = stepHit(files, { fileKey: fileKey(files[0]), index: 199 }, 1, hitsFor, () => false);
-    expect(down).toEqual({ type: 'move', cursor: { fileKey: fileKey(files[1]), index: 0 } });
-    const up = stepHit(files, { fileKey: fileKey(files[1]), index: 0 }, -1, hitsFor);
-    expect(up).toEqual({ type: 'move', cursor: { fileKey: fileKey(files[0]), index: 199 } });
-
-    const downFromNote = stepHit(files, { fileKey: fileKey(files[0]), index: -1 }, 1, hitsFor, () => true, true);
-    const upFromNote = stepHit(files, { fileKey: fileKey(files[0]), index: -1 }, -1, hitsFor, () => true, true);
+    const down = stepHit(files, { fileKey: fileKey(files[0]), index: 199 }, 1, hitsFor, () => true, false, hasMore);
+    expect(down).toEqual({ type: 'note', fileKey: fileKey(files[0]), file: files[0] });
+    const downFromNote = stepHit(files, { fileKey: fileKey(files[0]), index: -1 }, 1, hitsFor, () => true, true, hasMore);
+    const upFromNote = stepHit(files, { fileKey: fileKey(files[0]), index: -1 }, -1, hitsFor, () => true, true, hasMore);
     expect(downFromNote).toEqual({ type: 'move', cursor: { fileKey: fileKey(files[1]), index: 0 } });
     expect(upFromNote).toEqual({ type: 'move', cursor: { fileKey: fileKey(files[0]), index: 199 } });
-    for (const step of [down, up, downFromNote, upFromNote]) {
-      expect(step.type).toBe('move');
-      if (step.type !== 'move') continue;
-      const landed = rows.find(
-        (row) => row.kind === 'hit' && fileKey(row.file) === step.cursor.fileKey && row.hit.index === step.cursor.index,
-      );
-      expect(landed?.kind).toBe('hit');
-    }
+    const up = stepHit(files, { fileKey: fileKey(files[1]), index: 0 }, -1, hitsFor, () => true, false, hasMore);
+    expect(up).toEqual({ type: 'note', fileKey: fileKey(files[0]), file: files[0] });
 
-    expect(hitActivation('open', true)).toBe('open-file');
+    loaded.set(fileKey(files[0]), many(400));
+    const intoNew = stepHit(files, { fileKey: fileKey(files[0]), index: 199 }, 1, hitsFor, () => true, false, hasMore);
+    expect(intoNew).toEqual({ type: 'move', cursor: { fileKey: fileKey(files[0]), index: 200 } });
+    const endOfPage = stepHit(files, { fileKey: fileKey(files[0]), index: 399 }, 1, hitsFor, () => true, false, hasMore);
+    expect(endOfPage).toEqual({ type: 'note', fileKey: fileKey(files[0]), file: files[0] });
+
+    expect(hitActivation('open', true)).toBe('show-more');
+    expect(hitActivation('open', true, true)).toBe('open-file');
     expect(hitActivation('open', false)).toBe('open-hit');
     expect(hitActivation('next', true)).toBe('move-next');
     expect(hitActivation('prev', true)).toBe('move-prev');
+  });
+
+  it('loads a second page of 200 and appends it for the tree and All hits', async () => {
+    const store = Array.from({ length: 450 }, (_, i) => snip(i));
+    let state: { hits: HitSnippet[]; total: number; capped: boolean; exhausted: boolean } = {
+      hits: [],
+      total: 0,
+      capped: false,
+      exhausted: false,
+    };
+    await collectHits(
+      async (offset, limit) => ({ total: 450, hits: store.slice(offset, offset + limit), capped: false }),
+      (hits, total, capped) => {
+        state = { hits: hits.slice(), total, capped, exhausted: hits.length >= total };
+      },
+    );
+    expect(state.hits).toHaveLength(200);
+    expect(showMoreFor(state)).toMatchObject({
+      action: 'more',
+      label: 'Show 200 more (250 remaining)',
+      offset: 200,
+      limit: 200,
+    });
+
+    const calls: Array<{ offset: number; limit: number }> = [];
+    state = await appendHitPage(state, async (offset, limit) => {
+      calls.push({ offset, limit });
+      return { total: 450, hits: store.slice(offset, offset + limit), capped: false };
+    });
+    expect(calls).toEqual([{ offset: 200, limit: 200 }]);
+    expect(state.hits).toHaveLength(400);
+    expect(state.hits[0].index).toBe(0);
+    expect(state.hits[199].index).toBe(199);
+    expect(state.hits[200].index).toBe(200);
+    expect(state.hits[399].index).toBe(399);
+    expect(showMoreFor(state)?.label).toBe('Show 50 more');
+
+    const rows = groupAllHits([files[0], files[1]], new Map([
+      [fileKey(files[0]), { status: 'ready', total: state.total, hits: state.hits, capped: false }],
+      [fileKey(files[1]), { status: 'ready', total: 1, hits: [snip(0)] }],
+    ]));
+    const hitsA = rows.filter((row) => row.kind === 'hit' && row.file.rel === 'a.html');
+    expect(hitsA).toHaveLength(400);
+    expect(hitsA[399]).toMatchObject({ kind: 'hit', hit: { index: 399 } });
+    const more = rows.find((row) => row.kind === 'more');
+    expect(more).toMatchObject({ action: 'more', label: 'Show 50 more', file: { rel: 'a.html' } });
+    expect(showMoreFor(state)?.label).toBe(more && more.kind === 'more' ? more.label : '');
+
+    state = await appendHitPage(state, async (offset, limit) => ({
+      total: 450,
+      hits: store.slice(offset, offset + limit),
+      capped: false,
+    }));
+    expect(state.hits).toHaveLength(450);
+    expect(state.exhausted).toBe(true);
+    expect(showMoreFor(state)).toBeNull();
+    const done = groupAllHits([files[0]], new Map([
+      [fileKey(files[0]), { status: 'ready', ...state }],
+    ]));
+    expect(done.filter((row) => row.kind === 'hit')).toHaveLength(450);
+    expect(done.some((row) => row.kind === 'more')).toBe(false);
+  });
+
+  it('drops Show more when a capped file returns no further hits', async () => {
+    const first = { hits: many(200), total: 32000, capped: true, exhausted: false };
+    expect(showMoreFor(first)?.label).toBe('Show 200 more (31800+ remaining)');
+    const empty = mergeHitPage(first, { hits: [], total: 32000, capped: true });
+    expect(empty.hits).toHaveLength(200);
+    expect(empty.exhausted).toBe(true);
+    expect(showMoreFor(empty)).toEqual({ action: 'note', label: CAPPED_HITS_NOTE });
+    const rows = groupAllHits([files[0]], new Map([
+      [fileKey(files[0]), { status: 'ready', ...empty }],
+    ]));
+    expect(rows.filter((row) => row.kind === 'hit')).toHaveLength(200);
+    expect(rows.find((row) => row.kind === 'more')).toMatchObject({
+      action: 'note',
+      label: CAPPED_HITS_NOTE,
+    });
+    const again = await appendHitPage(empty, async () => {
+      throw new Error('should not fetch');
+    });
+    expect(again.hits).toHaveLength(200);
+    expect(again.exhausted).toBe(true);
   });
 
   it('stops requesting hit pages once 200 hits are in hand', async () => {
@@ -523,7 +634,7 @@ describe('panel hit cap', () => {
       },
     );
     expect(last!.hits).toHaveLength(200);
-    expect(remainingHitsLabel(last!.total, last!.capped)).toBe('Open the file to see the remaining 250');
+    expect(remainingHitsLabel(last!.total, last!.capped)).toBe('Show 200 more (250 remaining)');
   });
 
   it('keeps a short file on one page and preserves a capped total', async () => {
@@ -815,5 +926,67 @@ describe('rowBefore', () => {
   it('leaves short text alone and strips form feeds', () => {
     expect(rowBefore('short ')).toBe('short ');
     expect(rowBefore('page one\fpage two')).not.toContain('\f');
+  });
+
+  it('scales the left-hand prefix with Short, Medium, and Long', () => {
+    expect(ROW_BEFORE_CHARS).toBe(24);
+    expect(rowBeforeChars('short')).toBe(24);
+    expect(rowBeforeChars('medium')).toBe(50);
+    expect(rowBeforeChars('long')).toBe(90);
+    const prefix = `${'word '.repeat(40)}`;
+    for (const [context, max] of [
+      ['short', 24],
+      ['medium', 50],
+      ['long', 90],
+    ] as const) {
+      const out = rowBefore(prefix, rowBeforeChars(context));
+      expect(out.startsWith('…')).toBe(true);
+      const tail = out.slice(1);
+      expect(prefix.endsWith(tail)).toBe(true);
+      expect(tail.length).toBeLessThanOrEqual(max);
+      expect(tail.length).toBeGreaterThan(max - 8);
+      const at = prefix.length - tail.length;
+      expect(prefix[at - 1]).toBe(' ');
+      expect(tail[0]).not.toBe(' ');
+    }
+    expect(rowBefore('short prefix ', rowBeforeChars('long'))).toBe('short prefix ');
+  });
+
+  it('keeps the full line for the tooltip', () => {
+    const prefix = `${'word '.repeat(40)}`;
+    const hit = { before: prefix, match: 'cat', after: ' tail' };
+    const title = hitRowTitle(hit);
+    expect(title).toBe(displayHitText(`${prefix}cat tail`));
+    expect(title.length).toBeGreaterThan(rowBefore(prefix, rowBeforeChars('long')).length);
+    expect(title.endsWith('cat tail')).toBe(true);
+  });
+});
+
+describe('expanded files on a new search', () => {
+  const open = { 'r:a.html': true, 'r:b.html': true, 'r:closed.html': false };
+
+  it('collapses when the text or match flags change', () => {
+    const base = query('cat');
+    expect(queryTransition(base, query('dog'))).toBe('search');
+    expect(queryTransition(base, query('cat', { matchCase: true }))).toBe('search');
+    expect(queryTransition(base, query('cat', { wholeWord: true }))).toBe('search');
+    expect(queryTransition(base, query('cat', { regex: true }))).toBe('search');
+    expect(queryTransition(null, query('cat'))).toBe('search');
+    expect(expandedAfterQuery(open, base, query('dog'))).toEqual({});
+    expect(expandedAfterQuery(open, base, query('cat', { matchCase: true }))).toEqual({});
+    expect(expandedAfterQuery(open, base, query('cat', { wholeWord: true }))).toEqual({});
+    expect(expandedAfterQuery(open, base, query('cat', { regex: true }))).toEqual({});
+    expect(expandedAfterQuery(open, base, query('cat', { regex: true, context: 'long' }))).toEqual({});
+  });
+
+  it('keeps expanded files when only the context length changes', () => {
+    const base = query('cat', { context: 'medium', matchCase: true });
+    expect(queryTransition(base, query('cat', { context: 'long', matchCase: true }))).toBe('context');
+    expect(queryTransition(base, query('cat', { context: 'short', matchCase: true }))).toBe('context');
+    expect(queryTransition(base, query('cat', { context: 'medium', matchCase: true }))).toBe('same');
+    expect(expandedAfterQuery(open, base, query('cat', { context: 'long', matchCase: true }))).toEqual(open);
+    expect(expandedAfterQuery(open, base, query('cat', { context: 'short', matchCase: true }))).toEqual(open);
+    expect(expandedAfterQuery(open, base, query('cat', { context: 'medium', matchCase: true }))).toEqual(open);
+    expect(expandedAfterQuery({}, base, query('cat', { context: 'long', matchCase: true }))).toEqual({});
   });
 });

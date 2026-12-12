@@ -12,7 +12,9 @@
     collapseAllState,
     displayHitText,
     expandAllState,
+    expandedAfterQuery,
     fileFromNode,
+    fileHasMore,
     fileKey,
     filesInTree,
     filesToExpand,
@@ -21,21 +23,25 @@
     hitActivation,
     hitAfter,
     hitKeyAction,
+    hitRowTitle,
     hitViewStatus,
     hitsFillPanel,
     isAbortError,
     isHitFocusTarget,
     linkAbortSignals,
+    mergeHitPage,
     nextFileCount,
     normalizeContext,
     oneLine,
-    panelHits,
-    remainingHitsLabel,
-    rowBefore,
-    paragraphParts,
     queryKey,
+    queryTransition,
+    searchKey,
+    rowBefore,
+    rowBeforeChars,
+    paragraphParts,
     rowIndexForHit,
     runTaskPool,
+    showMoreFor,
     stepHit,
     virtualSlice,
     type ContextLength,
@@ -46,6 +52,7 @@
     type HitSnippet,
     type NavThen,
     type PeekSettings,
+    type ShowMore,
   } from './searchHits';
 
   let {
@@ -108,6 +115,11 @@
   let scroller = $state<HTMLDivElement | null>(null);
   let scrollTop = $state(0);
   let viewport = $state(480);
+  let paneWidth = $state(0);
+  let seenRowWidth = $state(0);
+  /** Query the panel last applied. Context-only changes do not clear `expanded`. */
+  let appliedQuery: HitQuery | null = null;
+  let appliedAll = false;
   let peekDragging = $state(false);
   let paragraphText = $state<{ before: string; match: string; after: string } | null>(null);
   let paragraphLoading = $state(false);
@@ -126,7 +138,9 @@
   });
   let windowed = $derived(virtualSlice(flatRows.length, scrollTop, viewport, ROW_HEIGHT));
   let visibleRows = $derived(flatRows.slice(windowed.start, windowed.end));
+  let bottomPad = $derived(Math.max(0, windowed.height - windowed.offset - visibleRows.length * ROW_HEIGHT));
   let showAll = $derived(Boolean(query.trim()) && allHits);
+  let beforeChars = $derived(rowBeforeChars(context));
 
   function activeQuery(): HitQuery {
     return { q: query.trim(), regex, matchCase, wholeWord, context };
@@ -204,7 +218,13 @@
             }),
           (hits, total, capped) => {
             if (signal.aborted || !session.current(generation)) return;
-            const state: FileHitState = { status: 'ready', total, hits, capped };
+            const state: FileHitState = {
+              status: 'ready',
+              total,
+              hits,
+              capped,
+              exhausted: hits.length >= total,
+            };
             view.set(key, state);
             if (hitsFillPanel(state)) readyCache.set(cacheKey, state);
             bump();
@@ -242,27 +262,39 @@
   let autoPages = 0;
 
   $effect(() => {
-    const sig = queryKey(activeQuery());
-    const useAll = allHits && Boolean(query.trim());
+    const next = activeQuery();
+    const sig = queryKey(next);
+    const useAll = allHits && Boolean(next.q);
     const list = filesInTree(nodes);
     void sig;
     void useAll;
     void list;
     untrack(() => {
-      const begun = session.begin(activeQuery());
+      const prev = appliedQuery;
+      const kind = queryTransition(prev, next);
+      const begun = session.begin(next);
+      const allChanged = appliedAll !== allHits;
       if (begun.changed) {
         cancelExpandQueue();
         view.clear();
         pendingLoads.clear();
         loadedThrough = 0;
-        selectedHit = null;
         pendingCursor = null;
-        paragraphText = null;
         autoPages = 0;
-        paraAbort?.abort();
+        seenRowWidth = 0;
+        expanded = expandedAfterQuery(expanded, prev, next);
+        if (kind === 'search') {
+          // A new search starts every file from its first 200 hits again.
+          readyCache.clear();
+          selectedHit = null;
+          paragraphText = null;
+          paraAbort?.abort();
+        }
         bump();
       }
-      if (!query.trim()) return;
+      appliedQuery = { ...next };
+      appliedAll = allHits;
+      if (!next.q) return;
       if (useAll) {
         let through = loadedThrough;
         const first = Math.min(FILES_PER_PAGE, list.length);
@@ -271,6 +303,9 @@
         loadThrough(list, through);
       } else if (begun.changed) {
         queueHitLoads(list.filter((file) => expanded[fileKey(file)]));
+      } else if (allChanged) {
+        const needs = list.filter((file) => expanded[fileKey(file)] && hitViewStatus(view.get(fileKey(file))) === 'idle');
+        if (needs.length) queueHitLoads(needs);
       }
     });
   });
@@ -294,11 +329,23 @@
   });
 
   $effect(() => {
+    void viewRev;
+    void visibleRows.length;
+    void showAll;
+    queueMicrotask(noteRowWidth);
+  });
+
+  $effect(() => {
     const el = scroller;
     if (!el || typeof ResizeObserver === 'undefined') return;
     const measure = () => {
       scrollTop = el.scrollTop;
       viewport = el.clientHeight || viewport;
+      const style = getComputedStyle(el);
+      const pad = (Number.parseFloat(style.paddingLeft) || 0) + (Number.parseFloat(style.paddingRight) || 0);
+      const next = Math.max(0, Math.round(el.clientWidth - pad));
+      if (next > 0 && next !== paneWidth) paneWidth = next;
+      noteRowWidth();
     };
     measure();
     const observer = new ResizeObserver(measure);
@@ -308,7 +355,10 @@
 
   $effect(() => {
     const hit = selectedHit;
-    const captured = activeQuery();
+    // Context length does not change the paragraph, so a Context: change must not reload the peek.
+    const ident = searchKey({ q: query.trim(), regex, matchCase, wholeWord, context: 'medium' });
+    void ident;
+    const captured = untrack(() => activeQuery());
     paraAbort?.abort();
     const ac = new AbortController();
     paraAbort = ac;
@@ -346,6 +396,16 @@
     session.cancel();
     paraAbort?.abort();
   });
+
+  function noteRowWidth() {
+    const root = scroller;
+    if (!root || !showAll) return;
+    let max = seenRowWidth;
+    for (const row of root.querySelectorAll<HTMLElement>('.hit-row')) {
+      if (row.scrollWidth > max) max = row.scrollWidth;
+    }
+    if (max > seenRowWidth) seenRowWidth = max;
+  }
 
   function onResultsScroll() {
     if (!scroller) return;
@@ -388,14 +448,16 @@
   function hitsOf(node: TreeNode): HitSnippet[] {
     void viewRev;
     const state = view.get(fileKey(node));
-    return state?.status === 'ready' ? panelHits(state.hits) : [];
+    return state?.status === 'ready' ? state.hits : [];
   }
 
-  function moreLabelOf(node: TreeNode): string | null {
+  function moreInfoOf(node: TreeNode): (ShowMore & { loading: boolean }) | null {
     void viewRev;
     const state = view.get(fileKey(node));
     if (!state || state.status !== 'ready' || !hitsFillPanel(state)) return null;
-    return remainingHitsLabel(state.total, state.capped === true);
+    const more = showMoreFor(state);
+    if (!more) return null;
+    return { ...more, loading: more.action === 'more' && state.loadingMore === true };
   }
 
   function statusOf(node: TreeNode) {
@@ -446,7 +508,7 @@
       return;
     }
     if (!hitsFillPanel(state)) return;
-    const hit = hitAfter(panelHits(state.hits), want.afterIndex ?? -1, want.then);
+    const hit = hitAfter(state.hits, want.afterIndex ?? -1, want.then);
     const list = filesInTree(nodes);
     const file = list.find((item) => fileKey(item) === want.fileKey);
     pendingCursor = null;
@@ -455,7 +517,7 @@
       return;
     }
     if (!file) return;
-    const last = panelHits(state.hits).at(-1);
+    const last = state.hits.at(-1);
     if (!last) return;
     selectedHit = { file, hit: last };
     moveHit(want.then === 'last' ? -1 : 1, want.focusRow);
@@ -482,8 +544,17 @@
         return !!state && state.status === 'ready' && hitsFillPanel(state);
       },
       noteKey != null,
+      (item) => {
+        const state = view.get(fileKey(item));
+        return !!state && state.status === 'ready' && fileHasMore(state);
+      },
     );
     if (step.type === 'stay') return;
+    if (step.type === 'note') {
+      if (!showAll && !expanded[step.fileKey]) expanded = { ...expanded, [step.fileKey]: true };
+      focusMore(step.fileKey, focusRow);
+      return;
+    }
     if (step.type === 'load') {
       pendingCursor = { fileKey: step.fileKey, then: step.then, afterIndex: step.afterIndex, focusRow };
       if (!showAll) expanded = { ...expanded, [step.fileKey]: true };
@@ -516,11 +587,92 @@
     return null;
   }
 
-  function noteFile(target: EventTarget | null): FileRef | null {
+  function noteFile(target: EventTarget | null): { file: FileRef; openLink: boolean } | null {
     if (!(target instanceof Element)) return null;
-    const key = target.closest<HTMLElement>('.hits-more')?.getAttribute('data-more-key');
+    const row = target.closest<HTMLElement>('.hits-more');
+    const key = row?.getAttribute('data-more-key');
     if (!key) return null;
-    return filesInTree(nodes).find((file) => fileKey(file) === key) ?? null;
+    const file = filesInTree(nodes).find((item) => fileKey(item) === key);
+    if (!file) return null;
+    return { file, openLink: Boolean(target.closest('.hits-open-file')) };
+  }
+
+  function focusMore(key: string, takeFocus: boolean) {
+    const root = scroller;
+    if (!root) return;
+    if (showAll) {
+      const idx = flatRows.findIndex((row) => row.kind === 'more' && row.action === 'more' && fileKey(row.file) === key);
+      if (idx >= 0) {
+        const top = idx * ROW_HEIGHT;
+        const bottom = top + ROW_HEIGHT;
+        if (top < root.scrollTop) root.scrollTop = top;
+        else if (bottom > root.scrollTop + root.clientHeight) {
+          root.scrollTop = Math.max(0, bottom - root.clientHeight);
+        }
+        scrollTop = root.scrollTop;
+      }
+    }
+    const go = () => {
+      let row: HTMLElement | null = null;
+      for (const item of root.querySelectorAll<HTMLElement>('.hits-more')) {
+        if (item.getAttribute('data-more-key') !== key) continue;
+        row = item.querySelector<HTMLElement>('.hits-show-more');
+        break;
+      }
+      if (!row) return;
+      if (takeFocus) row.focus({ preventScroll: true });
+      if (showAll) return;
+      const rootRect = root.getBoundingClientRect();
+      const rect = row.getBoundingClientRect();
+      if (rect.top < rootRect.top) root.scrollTop += rect.top - rootRect.top;
+      else if (rect.bottom > rootRect.bottom) root.scrollTop += rect.bottom - rootRect.bottom;
+    };
+    requestAnimationFrame(() => requestAnimationFrame(go));
+  }
+
+  async function loadMoreFileHits(file: FileRef): Promise<void> {
+    const captured = activeQuery();
+    if (!captured.q) return;
+    const key = fileKey(file);
+    const current = view.get(key);
+    if (!current || current.status !== 'ready' || current.loadingMore) return;
+    const more = showMoreFor(current);
+    if (!more || more.action !== 'more') return;
+    const generation = session.generation;
+    const signal = session.signal;
+    if (signal.aborted || !session.current(generation)) return;
+    const cacheKey = `${session.key}|${key}`;
+    publish(key, { ...current, loadingMore: true });
+    const active = document.activeElement;
+    const keepFocus =
+      active instanceof Element && active.closest('.hits-more')?.getAttribute('data-more-key') === key;
+    try {
+      const page = await api.hits(file.root_id, file.rel, captured.q, {
+        flags: { regex: captured.regex, matchCase: captured.matchCase, wholeWord: captured.wholeWord },
+        context: captured.context,
+        offset: more.offset,
+        limit: more.limit,
+        signal,
+      });
+      if (signal.aborted || !session.current(generation)) return;
+      const latest = view.get(key);
+      const base = latest && latest.status === 'ready' ? latest : current;
+      const merged = mergeHitPage(base, page);
+      const next: FileHitState = { status: 'ready', ...merged, loadingMore: false };
+      view.set(key, next);
+      readyCache.set(cacheKey, next);
+      bump();
+      if (showMoreFor(next)?.action === 'more') {
+        if (keepFocus) focusMore(key, true);
+      } else if (keepFocus) {
+        const last = merged.hits.at(-1);
+        if (last) choose(file, last, true);
+      }
+    } catch (err) {
+      if (isAbortError(err) || signal.aborted || !session.current(generation)) return;
+      const latest = view.get(key);
+      if (latest && latest.status === 'ready') publish(key, { ...latest, loadingMore: false });
+    }
   }
 
   function openFilePlain(file: FileRef) {
@@ -539,15 +691,19 @@
     const action = hitKeyAction(event.key);
     if (action === 'ignore') return;
     const note = noteFile(event.target);
-    const activation = hitActivation(action, note != null);
+    const activation = hitActivation(action, note != null, note?.openLink === true);
     event.preventDefault();
     event.stopPropagation();
     if (activation === 'escape') {
       focusSearch();
       return;
     }
+    if (activation === 'show-more') {
+      if (note) void loadMoreFileHits(note.file);
+      return;
+    }
     if (activation === 'open-file') {
-      if (note) openFilePlain(note);
+      if (note) openFilePlain(note.file);
       return;
     }
     if (activation === 'open-hit') {
@@ -560,7 +716,7 @@
     }
     const fromPeek = event.target instanceof Element && Boolean(event.target.closest('.peek-body'));
     if (note) {
-      moveHit(activation === 'move-next' ? 1 : -1, !fromPeek, fileKey(note));
+      moveHit(activation === 'move-next' ? 1 : -1, !fromPeek, fileKey(note.file));
       return;
     }
     const focused = hitFromRow(event.target);
@@ -622,7 +778,7 @@
   }
 </script>
 
-<div class="search-results" data-hit-rev={viewRev}>
+<div class="search-results" data-hit-rev={viewRev} style:--results-pane={paneWidth > 0 ? `${paneWidth}px` : '100%'}>
   <div class="search-hit-tools">
     <label>
       Context:
@@ -713,46 +869,62 @@
         role="listbox"
         aria-label="All search hits"
         onkeydown={onHitKeydown}
-        style={`position: relative; height: ${windowed.height}px`}
+        style:min-width={seenRowWidth > 0 ? `max(100%, ${seenRowWidth}px)` : '100%'}
       >
-        <div style={`position: absolute; left: 0; right: 0; top: 0; transform: translateY(${windowed.offset}px)`}>
-          {#each visibleRows as row (row.key)}
-            {#if row.kind === 'head'}
-              <div class="hits-file-head" style={`height: ${ROW_HEIGHT}px`} title={row.file.rel}>
-                <span class="hits-file-name">{hitLabel(row.file)}</span>
-                {#if countText(row.file)}
-                  <span class="hits-file-count">{countText(row.file)}</span>
-                {/if}
-              </div>
-            {:else if row.kind === 'loading'}
-              <div class="hits-loading" style={`height: ${ROW_HEIGHT}px`} role="status">Loading hits…</div>
-            {:else if row.kind === 'error'}
-              <div class="hits-error" style={`height: ${ROW_HEIGHT}px`}>Couldn't load hits.</div>
-            {:else if row.kind === 'more'}
-              <button
-                type="button"
-                class="hits-more"
-                style={`height: ${ROW_HEIGHT}px`}
-                data-more-key={fileKey(row.file)}
-                title={row.label}
-                onclick={() => openFilePlain(row.file)}
-              >{row.label}</button>
-            {:else}
-              <button
-                type="button"
-                class="hit-row"
-                class:active={selectedHitKey() === `${fileKey(row.file)}:${row.hit.index}`}
-                style={`height: ${ROW_HEIGHT}px`}
-                data-hit-key={`${fileKey(row.file)}:${row.hit.index}`}
-                title={displayHitText(`${row.hit.before}${row.hit.match}${row.hit.after}`)}
-                onclick={() => openHit(row.file, row.hit)}
-              >
-                <span class="hit-snippet">{rowBefore(row.hit.before)}<span class="hit-match">{oneLine(row.hit.match)}</span>{oneLine(row.hit.after)}</span>
-                {#if row.hit.page != null}<span class="hit-page">{row.hit.page}</span>{/if}
-              </button>
-            {/if}
-          {/each}
-        </div>
+        {#if windowed.offset > 0}
+          <div class="all-hits-pad" style:height={`${windowed.offset}px`}></div>
+        {/if}
+        {#each visibleRows as row (row.key)}
+          {#if row.kind === 'head'}
+            <div class="hits-file-head" style={`height: ${ROW_HEIGHT}px`} title={row.file.rel}>
+              <span class="hits-file-name">{hitLabel(row.file)}</span>
+              {#if countText(row.file)}
+                <span class="hits-file-count">{countText(row.file)}</span>
+              {/if}
+            </div>
+          {:else if row.kind === 'loading'}
+            <div class="hits-loading" style={`height: ${ROW_HEIGHT}px`} role="status">Loading hits…</div>
+          {:else if row.kind === 'error'}
+            <div class="hits-error" style={`height: ${ROW_HEIGHT}px`}>Couldn't load hits.</div>
+          {:else if row.kind === 'more'}
+            <div
+              class="hits-more"
+              class:is-note={row.action === 'note'}
+              class:is-loading={row.loading}
+              style={`height: ${ROW_HEIGHT}px`}
+              data-more-key={fileKey(row.file)}
+            >
+              {#if row.action === 'more'}
+                <button
+                  type="button"
+                  class="hits-show-more"
+                  aria-busy={row.loading ? 'true' : 'false'}
+                  title={row.label}
+                  onclick={() => loadMoreFileHits(row.file)}
+                >{row.loading ? 'Loading…' : row.label}</button>
+              {:else}
+                <span class="hits-capped-note">{row.label}</span>
+              {/if}
+              <button type="button" class="hits-open-file" onclick={() => openFilePlain(row.file)}>Open file</button>
+            </div>
+          {:else}
+            <button
+              type="button"
+              class="hit-row"
+              class:active={selectedHitKey() === `${fileKey(row.file)}:${row.hit.index}`}
+              style={`height: ${ROW_HEIGHT}px`}
+              data-hit-key={`${fileKey(row.file)}:${row.hit.index}`}
+              title={hitRowTitle(row.hit)}
+              onclick={() => openHit(row.file, row.hit)}
+            >
+              <span class="hit-snippet">{rowBefore(row.hit.before, beforeChars)}<span class="hit-match">{oneLine(row.hit.match)}</span>{oneLine(row.hit.after)}</span>
+              {#if row.hit.page != null}<span class="hit-page">{row.hit.page}</span>{/if}
+            </button>
+          {/if}
+        {/each}
+        {#if bottomPad > 0}
+          <div class="all-hits-pad" style:height={`${bottomPad}px`}></div>
+        {/if}
       </div>
     {:else}
       <Tree
@@ -766,11 +938,13 @@
         isExpandedHits={(node) => Boolean(expanded[fileKey(node)])}
         hitStatus={statusOf}
         hitsFor={hitsOf}
-        moreLabel={moreLabelOf}
+        beforeChars={beforeChars}
+        moreInfo={moreInfoOf}
         selectedHitKey={selectedHitKey()}
         onToggleHits={toggleHits}
         onOpenHit={(node, hit) => openHit(fileFromNode(node), hit)}
-        onOpenMore={(node) => onOpen(nodeToHit(node))}
+        onShowMore={(node) => loadMoreFileHits(fileFromNode(node))}
+        onOpenFile={(node) => onOpen(nodeToHit(node))}
         onHitKeydown={onHitKeydown}
       />
     {/if}

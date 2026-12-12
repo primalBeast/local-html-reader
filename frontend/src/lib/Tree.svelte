@@ -1,6 +1,14 @@
 <script lang="ts">
   import { nodeToHit, type DocumentHit, type TreeNode } from './api';
-  import { displayHitText, formatHitCount, oneLine, rowBefore, type HitSnippet, type HitViewStatus } from './searchHits';
+  import {
+    formatHitCount,
+    hitRowTitle,
+    oneLine,
+    rowBefore,
+    type HitSnippet,
+    type HitViewStatus,
+    type ShowMore,
+  } from './searchHits';
 
   let {
     nodes,
@@ -13,11 +21,13 @@
     isExpandedHits = () => false,
     hitStatus = () => 'idle' as HitViewStatus,
     hitsFor = () => [] as HitSnippet[],
-    moreLabel = () => null as string | null,
+    beforeChars = 24,
+    moreInfo = () => null as (ShowMore & { loading?: boolean }) | null,
     selectedHitKey = null,
     onToggleHits = () => undefined,
     onOpenHit = () => undefined,
-    onOpenMore = () => undefined,
+    onShowMore = () => undefined,
+    onOpenFile = () => undefined,
     onHitKeydown = () => undefined,
   }: {
     nodes: TreeNode[];
@@ -30,11 +40,13 @@
     isExpandedHits?: (node: TreeNode) => boolean;
     hitStatus?: (node: TreeNode) => HitViewStatus;
     hitsFor?: (node: TreeNode) => HitSnippet[];
-    moreLabel?: (node: TreeNode) => string | null;
+    beforeChars?: number;
+    moreInfo?: (node: TreeNode) => (ShowMore & { loading?: boolean }) | null;
     selectedHitKey?: string | null;
     onToggleHits?: (node: TreeNode) => void;
     onOpenHit?: (node: TreeNode, hit: HitSnippet) => void;
-    onOpenMore?: (node: TreeNode) => void;
+    onShowMore?: (node: TreeNode) => void;
+    onOpenFile?: (node: TreeNode) => void;
     onHitKeydown?: (event: KeyboardEvent) => void;
   } = $props();
 
@@ -233,28 +245,50 @@
           {:else if hitStatus(node) === 'error'}
             <div class="hits-error">Couldn't load hits.</div>
           {:else}
-            {@const note = moreLabel(node)}
+            {@const more = moreInfo(node)}
             {#each hitsFor(node) as hit (hit.index)}
               <button
                 type="button"
                 class="hit-row"
                 class:active={selectedHitKey === `${node.root_id}:${node.rel}:${hit.index}`}
                 data-hit-key={`${node.root_id}:${node.rel}:${hit.index}`}
-                title={displayHitText(`${hit.before}${hit.match}${hit.after}`)}
+                title={hitRowTitle(hit)}
                 onclick={() => onOpenHit(node, hit)}
               >
-                <span class="hit-snippet">{rowBefore(hit.before)}<span class="hit-match">{oneLine(hit.match)}</span>{oneLine(hit.after)}</span>
+                <span class="hit-snippet">{rowBefore(hit.before, beforeChars)}<span class="hit-match">{oneLine(hit.match)}</span>{oneLine(hit.after)}</span>
                 {#if hit.page != null}<span class="hit-page">{hit.page}</span>{/if}
               </button>
             {/each}
-            {#if note}
-              <button
-                type="button"
+            {#if more}
+              <div
                 class="hits-more"
+                class:is-note={more.action === 'note'}
+                class:is-loading={more.loading === true}
                 data-more-key={`${node.root_id}:${node.rel}`}
-                title={note}
-                onclick={() => onOpenMore(node)}
-              >{note}</button>
+              >
+                {#if more.action === 'more'}
+                  <button
+                    type="button"
+                    class="hits-show-more"
+                    aria-busy={more.loading ? 'true' : 'false'}
+                    title={more.label}
+                    onclick={(e) => {
+                      e.stopPropagation();
+                      onShowMore(node);
+                    }}
+                  >{more.loading ? 'Loading…' : more.label}</button>
+                {:else}
+                  <span class="hits-capped-note">{more.label}</span>
+                {/if}
+                <button
+                  type="button"
+                  class="hits-open-file"
+                  onclick={(e) => {
+                    e.stopPropagation();
+                    onOpenFile(node);
+                  }}
+                >Open file</button>
+              </div>
             {/if}
             {#if hitStatus(node) === 'partial'}
               <div class="hits-loading" role="status">Loading hits…</div>
