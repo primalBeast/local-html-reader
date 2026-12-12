@@ -764,6 +764,8 @@ input[type="text"]:focus {
 }
 
 .tree {
+  --file-count-col: 3.6rem;
+  --hits-arrow: 1.15rem;
   display: flex;
   flex-direction: column;
   outline: none;
@@ -819,18 +821,20 @@ input[type="text"]:focus {
 }
 
 .file-matches {
-  flex: 0 0 auto;
-  min-width: 2.4rem;
-  text-align: right;
+  flex: 0 0 var(--file-count-col);
+  width: var(--file-count-col);
+  min-width: var(--file-count-col);
+  box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
   padding-right: 0.35rem;
   font-family: var(--mono);
   font-size: 0.72rem;
   font-variant-numeric: tabular-nums;
+  font-feature-settings: "tnum" 1;
   color: var(--text-faint);
-}
-
-.file-indent {
-  flex: 0 0 auto;
+  white-space: nowrap;
 }
 
 .file-name {
@@ -893,6 +897,48 @@ input[type="text"]:focus {
   color: var(--text-muted);
 }
 
+.hits-bulk-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.15rem;
+  margin-left: auto;
+  flex: 0 0 auto;
+}
+
+.expand-all-btn,
+.collapse-all-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 1.55rem;
+  height: 1.55rem;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+
+.expand-all-btn svg,
+.collapse-all-btn svg {
+  display: block;
+  width: 14px;
+  height: 14px;
+}
+
+.expand-all-btn:hover:not(:disabled),
+.collapse-all-btn:hover:not(:disabled) {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+.expand-all-btn:disabled,
+.collapse-all-btn:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+
 .search-hit-tools label {
   display: inline-flex;
   align-items: center;
@@ -925,14 +971,25 @@ input[type="text"]:focus {
 }
 
 .hits-toggle {
-  flex: 0 0 1.15rem;
-  width: 1.15rem;
+  flex: 0 0 var(--hits-arrow);
+  width: var(--hits-arrow);
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-start;
   border: none;
   background: transparent;
   color: var(--text-faint);
   cursor: pointer;
   padding: 0;
   font-size: 0.7rem;
+}
+
+/* Snippet text starts 6px to the right of the file arrow. */
+.tree .hit-list .hit-row,
+.tree .hit-list .hits-loading,
+.tree .hit-list .hits-error,
+.tree .hit-list .hits-more {
+  padding-left: calc(var(--file-count-col) + var(--hits-arrow) + 6px);
 }
 
 .hit-list {

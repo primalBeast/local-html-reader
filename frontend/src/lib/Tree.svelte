@@ -193,6 +193,7 @@
     {:else}
       <div class="tree-file" class:with-hits={hitsActive}>
         {#if hitsActive}
+          <span class="file-matches">{node.match_count ? formatHitCount(node.match_count, node.capped === true) : ''}</span>
           <button
             class="hits-toggle"
             type="button"
@@ -212,15 +213,11 @@
           tabindex="-1"
           role="treeitem"
           aria-selected={isSelected(node)}
-          style={`padding-left: ${node.match_count ? 4 : 24 + depth * 14}px`}
+          style={`padding-left: ${hitsActive ? 4 + depth * 14 : 24 + depth * 14}px`}
           onclick={() => openFile(node)}
           oncontextmenu={(e) => onPathMenu?.(e, node)}
           title={`${node.rel} (${formatMb(node.size)})${node.match_count ? `, ${formatHitCount(node.match_count, node.capped === true)} matches` : ''}`}
         >
-          {#if node.match_count}
-            <span class="file-matches">{formatHitCount(node.match_count, node.capped === true)}</span>
-            <span class="file-indent" style={`width: ${depth * 14}px`}></span>
-          {/if}
           <span class="file-name">{node.name}</span>
           {#if openingKey === `${node.root_id}:${node.rel}`}
             <span class="file-open-spinner" role="status" aria-label="Loading file"></span>

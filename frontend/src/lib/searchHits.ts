@@ -28,6 +28,8 @@ export const VIRTUAL_OVERSCAN = 8;
 export const PEEK_DEFAULT = 160;
 export const PEEK_MIN = 72;
 export const PEEK_MAX = 420;
+/** How many hit lists Expand all fetches at once. */
+export const EXPAND_ALL_CONCURRENCY = 5;
 
 const CONTEXT_AGREE = 12;
 const HIT_FOCUS = '.hit-list, .hit-row, .hits-more, .peek-body';
@@ -116,6 +118,112 @@ export function filesInTree(nodes: TreeNode[]): FileRef[] {
   };
   walk(nodes);
   return out;
+}
+
+/** Matching files Expand all opens, in tree order. A count of zero is not a match. */
+export function filesToExpand(nodes: TreeNode[]): FileRef[] {
+  return filesInTree(nodes).filter((file) => (file.match_count ?? 0) > 0);
+}
+
+/** Open every file in `files`. Keys already open stay open. */
+export function expandAllState(
+  current: Readonly<Record<string, boolean>>,
+  files: readonly { root_id: string; rel: string }[],
+): Record<string, boolean> {
+  const next: Record<string, boolean> = { ...current };
+  for (const file of files) next[fileKey(file)] = true;
+  return next;
+}
+
+/** Close every expanded hit list. */
+export function collapseAllState(): Record<string, boolean> {
+  return {};
+}
+
+export type TaskPoolResult = {
+  started: number;
+  finished: number;
+  cancelled: boolean;
+};
+
+/**
+ * Run `task` over `items` with at most `concurrency` calls in flight.
+ * An aborted `signal` starts nothing further. A task already running should
+ * watch that same signal and settle, so cancellation can finish.
+ * The default concurrency is {@link EXPAND_ALL_CONCURRENCY}.
+ */
+export async function runTaskPool<T>(
+  items: readonly T[],
+  task: (item: T, index: number, signal: AbortSignal) => Promise<unknown>,
+  options?: { concurrency?: number; signal?: AbortSignal },
+): Promise<TaskPoolResult> {
+  const requested = options?.concurrency ?? EXPAND_ALL_CONCURRENCY;
+  const concurrency = Math.max(1, Math.trunc(Number.isFinite(requested) ? requested : EXPAND_ALL_CONCURRENCY));
+  const signal = options?.signal;
+  if (signal?.aborted || items.length === 0) {
+    return { started: 0, finished: 0, cancelled: signal?.aborted === true };
+  }
+
+  let cursor = 0;
+  let started = 0;
+  let finished = 0;
+  let cancelled = false;
+  let failure: unknown;
+
+  const lane = async (): Promise<void> => {
+    while (cursor < items.length) {
+      if (signal?.aborted) {
+        cancelled = true;
+        return;
+      }
+      const index = cursor;
+      cursor += 1;
+      started += 1;
+      try {
+        await task(items[index] as T, index, signal ?? neverAborted());
+      } catch (err) {
+        if (signal?.aborted || isAbortError(err)) cancelled = true;
+        else if (failure === undefined) failure = err;
+      } finally {
+        finished += 1;
+      }
+    }
+  };
+
+  const lanes = Math.min(concurrency, items.length);
+  await Promise.all(Array.from({ length: lanes }, () => lane()));
+  if (signal?.aborted) cancelled = true;
+  if (failure !== undefined && !cancelled) throw failure;
+  return { started, finished, cancelled };
+}
+
+let idleAbort: AbortSignal | undefined;
+
+function neverAborted(): AbortSignal {
+  if (!idleAbort) idleAbort = new AbortController().signal;
+  return idleAbort;
+}
+
+export type LinkedAbort = {
+  signal: AbortSignal;
+  /** Drop parent listeners. Also runs when the linked signal aborts. */
+  unlink: () => void;
+};
+
+/** Abort `signal` when any parent aborts. Already-aborted parents abort it now. */
+export function linkAbortSignals(signals: readonly AbortSignal[]): LinkedAbort {
+  const controller = new AbortController();
+  const onParent = () => controller.abort();
+  const unlink = () => {
+    for (const parent of signals) parent.removeEventListener('abort', onParent);
+  };
+  if (signals.some((parent) => parent.aborted)) {
+    controller.abort();
+    return { signal: controller.signal, unlink };
+  }
+  for (const parent of signals) parent.addEventListener('abort', onParent);
+  controller.signal.addEventListener('abort', unlink, { once: true });
+  return { signal: controller.signal, unlink };
 }
 
 export function queryKey(q: HitQuery): string {

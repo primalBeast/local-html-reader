@@ -11,8 +11,14 @@ import {
   displayHitText,
   fileKey,
   createPeekSaver,
+  EXPAND_ALL_CONCURRENCY,
+  collapseAllState,
+  expandAllState,
+  filesToExpand,
   formatHitCount,
   filesInTree,
+  linkAbortSignals,
+  runTaskPool,
   hitActivation,
   hitsFillPanel,
   openFileMatchCount,
@@ -633,6 +639,168 @@ describe('rowIndexForHit', () => {
     const rows = groupAllHits(files, states);
     expect(rowIndexForHit(rows, fileKey(files[1]), 5)).toBe(4);
     expect(rowIndexForHit(rows, fileKey(files[0]), 0)).toBe(1);
+  });
+});
+
+describe('expand all', () => {
+  function wait(ms = 0): Promise<void> {
+    return new Promise((resolve) => setTimeout(resolve, ms));
+  }
+
+  function treeWithCounts(): TreeNode[] {
+    return [
+      {
+        name: 'guides',
+        rel: 'guides',
+        kind: 'dir',
+        root_id: 'r',
+        root_path: '/docs',
+        children: [
+          { name: 'a.html', rel: 'guides/a.html', kind: 'file', root_id: 'r', root_path: '/docs', match_count: 2 },
+          { name: 'skip.txt', rel: 'guides/skip.txt', kind: 'file', root_id: 'r', root_path: '/docs', match_count: 0 },
+        ],
+      },
+      { name: 'b.html', rel: 'b.html', kind: 'file', root_id: 'r', root_path: '/docs', match_count: 12, capped: true },
+      { name: 'plain.html', rel: 'plain.html', kind: 'file', root_id: 'r', root_path: '/docs' },
+    ];
+  }
+
+  it('opens matching files and collapse clears them', () => {
+    const files = filesToExpand(treeWithCounts());
+    expect(files.map((item) => item.rel)).toEqual(['guides/a.html', 'b.html']);
+    expect(files[1].capped).toBe(true);
+    const opened = expandAllState({ 'r:kept': true }, files);
+    expect(opened).toEqual({
+      'r:kept': true,
+      'r:guides/a.html': true,
+      'r:b.html': true,
+    });
+    expect(collapseAllState()).toEqual({});
+  });
+
+  it('keeps at most the concurrency limit in flight, then finishes every item', async () => {
+    let active = 0;
+    let peak = 0;
+    const seen: number[] = [];
+    const gates: Array<() => void> = [];
+    const items = Array.from({ length: 10 }, (_, i) => i);
+    const pending = runTaskPool(
+      items,
+      async (item) => {
+        active += 1;
+        peak = Math.max(peak, active);
+        await new Promise<void>((resolve) => gates.push(resolve));
+        active -= 1;
+        seen.push(item);
+      },
+      { concurrency: 4 },
+    );
+    expect(active).toBe(4);
+    expect(peak).toBe(4);
+    while (seen.length < items.length) {
+      expect(active).toBeLessThanOrEqual(4);
+      const batch = gates.splice(0, gates.length);
+      expect(batch.length).toBeGreaterThan(0);
+      expect(batch.length).toBeLessThanOrEqual(4);
+      for (const release of batch) release();
+      await wait();
+    }
+    const result = await pending;
+    expect(result).toEqual({ started: 10, finished: 10, cancelled: false });
+    expect(peak).toBe(4);
+    expect(seen.slice().sort((a, b) => a - b)).toEqual(items);
+  });
+
+  it('stops the queue when the signal aborts and wakes in-flight tasks', async () => {
+    const ac = new AbortController();
+    let active = 0;
+    let peak = 0;
+    const started: number[] = [];
+    const pending = runTaskPool(
+      Array.from({ length: 15 }, (_, i) => i),
+      async (item, _index, signal) => {
+        active += 1;
+        peak = Math.max(peak, active);
+        started.push(item);
+        await new Promise<void>((resolve) => {
+          if (signal.aborted) resolve();
+          else signal.addEventListener('abort', () => resolve(), { once: true });
+        });
+        active -= 1;
+      },
+      { concurrency: 5, signal: ac.signal },
+    );
+    expect(started).toEqual([0, 1, 2, 3, 4]);
+    expect(peak).toBe(5);
+    expect(active).toBe(5);
+    ac.abort();
+    await expect(pending).resolves.toEqual({ started: 5, finished: 5, cancelled: true });
+    expect(started).toEqual([0, 1, 2, 3, 4]);
+    expect(peak).toBe(5);
+  });
+
+  it('uses a default pool of 4 to 6 and does not start work that is already cancelled', async () => {
+    expect(EXPAND_ALL_CONCURRENCY).toBeGreaterThanOrEqual(4);
+    expect(EXPAND_ALL_CONCURRENCY).toBeLessThanOrEqual(6);
+    const ac = new AbortController();
+    let peak = 0;
+    let active = 0;
+    const pending = runTaskPool(
+      Array.from({ length: 20 }, (_, i) => i),
+      async (_item, _index, signal) => {
+        active += 1;
+        peak = Math.max(peak, active);
+        await new Promise<void>((resolve) => {
+          if (signal.aborted) resolve();
+          else signal.addEventListener('abort', () => resolve(), { once: true });
+        });
+        active -= 1;
+      },
+      { signal: ac.signal },
+    );
+    expect(active).toBe(EXPAND_ALL_CONCURRENCY);
+    expect(peak).toBe(EXPAND_ALL_CONCURRENCY);
+    ac.abort();
+    const result = await pending;
+    expect(result.started).toBe(EXPAND_ALL_CONCURRENCY);
+    expect(result.cancelled).toBe(true);
+
+    const done = new AbortController();
+    done.abort();
+    let calls = 0;
+    await expect(
+      runTaskPool([1, 2, 3], async () => {
+        calls += 1;
+      }, { signal: done.signal }),
+    ).resolves.toEqual({ started: 0, finished: 0, cancelled: true });
+    expect(calls).toBe(0);
+    await expect(runTaskPool([], async () => {
+      calls += 1;
+    })).resolves.toEqual({ started: 0, finished: 0, cancelled: false });
+    expect(calls).toBe(0);
+  });
+
+  it('still runs the other items when one task fails', async () => {
+    const seen: number[] = [];
+    const pending = runTaskPool([1, 2, 3], async (item) => {
+      seen.push(item);
+      if (item === 2) throw new Error('boom');
+    }, { concurrency: 1 });
+    await expect(pending).rejects.toThrow('boom');
+    expect(seen).toEqual([1, 2, 3]);
+  });
+
+  it('aborts the linked signal when either parent aborts', () => {
+    const first = new AbortController();
+    const second = new AbortController();
+    const linked = linkAbortSignals([first.signal, second.signal]);
+    expect(linked.signal.aborted).toBe(false);
+    second.abort();
+    expect(linked.signal.aborted).toBe(true);
+    first.abort();
+    const prior = new AbortController();
+    prior.abort();
+    expect(linkAbortSignals([prior.signal, first.signal]).signal.aborted).toBe(true);
   });
 });
 

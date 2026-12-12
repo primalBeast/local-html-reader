@@ -7,11 +7,15 @@
     HitSession,
     ROW_HEIGHT,
     clampPeekHeight,
+    EXPAND_ALL_CONCURRENCY,
     collectHits,
+    collapseAllState,
     displayHitText,
+    expandAllState,
     fileFromNode,
     fileKey,
     filesInTree,
+    filesToExpand,
     formatHitCount,
     groupAllHits,
     hitActivation,
@@ -21,6 +25,7 @@
     hitsFillPanel,
     isAbortError,
     isHitFocusTarget,
+    linkAbortSignals,
     nextFileCount,
     normalizeContext,
     oneLine,
@@ -30,6 +35,7 @@
     paragraphParts,
     queryKey,
     rowIndexForHit,
+    runTaskPool,
     stepHit,
     virtualSlice,
     type ContextLength,
@@ -108,6 +114,7 @@
   let paragraphError = $state(false);
   let paraAbort: AbortController | null = null;
   let paraGen = 0;
+  let expandRun: AbortController | null = null;
 
   type PendingCursor = { fileKey: string; then: NavThen; afterIndex?: number; focusRow: boolean };
   let pendingCursor: PendingCursor | null = null;
@@ -134,22 +141,55 @@
     bump();
   }
 
-  async function loadFileHits(file: FileRef): Promise<void> {
+  function cancelExpandQueue() {
+    expandRun?.abort();
+    expandRun = null;
+  }
+
+  /** Fetch hit lists a few files at a time. Collapse all or a new query aborts `run`. */
+  function queueHitLoads(files: FileRef[]) {
+    cancelExpandQueue();
+    if (!files.length) return;
+    const run = new AbortController();
+    expandRun = run;
+    void runTaskPool(files, (file, _index, signal) => loadFileHits(file, signal), {
+      concurrency: EXPAND_ALL_CONCURRENCY,
+      signal: run.signal,
+    })
+      .catch(() => undefined)
+      .finally(() => {
+        if (expandRun === run) expandRun = null;
+      });
+  }
+
+  async function loadFileHits(file: FileRef, extra?: AbortSignal): Promise<void> {
     const captured = activeQuery();
-    if (!captured.q) return;
+    if (!captured.q || extra?.aborted) return;
     const generation = session.generation;
-    const signal = session.signal;
+    const linked = extra ? linkAbortSignals([session.signal, extra]) : null;
+    const signal = linked ? linked.signal : session.signal;
+    if (signal.aborted) {
+      linked?.unlink();
+      return;
+    }
     const sig = session.key;
-    if (queryKey(captured) !== sig) return;
+    if (queryKey(captured) !== sig) {
+      linked?.unlink();
+      return;
+    }
     const key = fileKey(file);
     const cacheKey = `${sig}|${key}`;
     const cached = readyCache.get(cacheKey);
     if (cached) {
       if (view.get(key) !== cached) publish(key, cached);
+      linked?.unlink();
       return;
     }
     const existing = pendingLoads.get(cacheKey);
-    if (existing) return existing;
+    if (existing) {
+      linked?.unlink();
+      return existing;
+    }
     if (hitViewStatus(view.get(key)) === 'idle') publish(key, { status: 'loading' });
     const job = (async () => {
       try {
@@ -163,7 +203,7 @@
               signal,
             }),
           (hits, total, capped) => {
-            if (!session.current(generation)) return;
+            if (signal.aborted || !session.current(generation)) return;
             const state: FileHitState = { status: 'ready', total, hits, capped };
             view.set(key, state);
             if (hitsFillPanel(state)) readyCache.set(cacheKey, state);
@@ -179,9 +219,15 @@
       }
     })();
     pendingLoads.set(cacheKey, job);
+    const forget = () => {
+      if (pendingLoads.get(cacheKey) === job) pendingLoads.delete(cacheKey);
+    };
+    signal.addEventListener('abort', forget, { once: true });
     try {
       await job;
     } finally {
+      signal.removeEventListener('abort', forget);
+      linked?.unlink();
       if (pendingLoads.get(cacheKey) === job) pendingLoads.delete(cacheKey);
     }
   }
@@ -205,6 +251,7 @@
     untrack(() => {
       const begun = session.begin(activeQuery());
       if (begun.changed) {
+        cancelExpandQueue();
         view.clear();
         pendingLoads.clear();
         loadedThrough = 0;
@@ -223,9 +270,7 @@
         through = Math.min(list.length, through);
         loadThrough(list, through);
       } else if (begun.changed) {
-        for (const file of list) {
-          if (expanded[fileKey(file)]) void loadFileHits(file);
-        }
+        queueHitLoads(list.filter((file) => expanded[fileKey(file)]));
       }
     });
   });
@@ -297,6 +342,7 @@
   });
 
   onDestroy(() => {
+    cancelExpandQueue();
     session.cancel();
     paraAbort?.abort();
   });
@@ -319,6 +365,19 @@
     const open = !expanded[key];
     expanded = { ...expanded, [key]: open };
     if (open) void loadFileHits(fileFromNode(node));
+  }
+
+  function expandAll() {
+    if (allHits || !query.trim()) return;
+    const files = filesToExpand(nodes);
+    if (!files.length) return;
+    expanded = expandAllState(expanded, files);
+    queueHitLoads(files);
+  }
+
+  function collapseAll() {
+    cancelExpandQueue();
+    expanded = collapseAllState();
   }
 
   function selectedHitKey(): string | null {
@@ -566,7 +625,7 @@
 <div class="search-results" data-hit-rev={viewRev}>
   <div class="search-hit-tools">
     <label>
-      Context
+      Context:
       <select
         class="context-select"
         aria-label="Search context length"
@@ -586,6 +645,48 @@
       />
       All hits
     </label>
+    <div class="hits-bulk-actions">
+      <button
+        class="expand-all-btn"
+        type="button"
+        title="Expand all"
+        aria-label="Expand all"
+        aria-disabled={allHits ? 'true' : 'false'}
+        disabled={allHits}
+        onclick={expandAll}
+      >
+        <svg viewBox="0 0 16 16" aria-hidden="true" focusable="false">
+          <path
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.6"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            d="M4 4.25 8 8 12 4.25M4 8.25 8 12 12 8.25"
+          />
+        </svg>
+      </button>
+      <button
+        class="collapse-all-btn"
+        type="button"
+        title="Collapse all"
+        aria-label="Collapse all"
+        aria-disabled={allHits ? 'true' : 'false'}
+        disabled={allHits}
+        onclick={collapseAll}
+      >
+        <svg viewBox="0 0 16 16" aria-hidden="true" focusable="false">
+          <path
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.6"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            d="M4 7.75 8 4 12 7.75M4 11.75 8 8 12 11.75"
+          />
+        </svg>
+      </button>
+    </div>
   </div>
   <div class="scroll" bind:this={scroller} onscroll={onResultsScroll}>
     {#if loading}
