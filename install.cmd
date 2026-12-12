@@ -385,7 +385,7 @@ set "PY_CANDIDATE=%~1"
 if not defined PY_CANDIDATE exit /b 1
 if not exist "%PY_CANDIDATE%" exit /b 1
 echo "%PY_CANDIDATE%" > "%TEMP%\lhr-py-path.txt"
-findstr /I /C:"\WindowsApps\" "%TEMP%\lhr-py-path.txt" >nul
+findstr /I /L /C:"\WindowsApps" "%TEMP%\lhr-py-path.txt" >nul
 if errorlevel 1 goto :try_signed_python_notstub
 del "%TEMP%\lhr-py-path.txt" >nul 2>&1
 call :say "     Skipping WindowsApps Python stub: %PY_CANDIDATE%"

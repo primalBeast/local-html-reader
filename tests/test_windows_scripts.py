@@ -251,7 +251,10 @@ def test_install_falls_back_when_application_control_blocks_uv_python():
     assert "py -3.11" not in text
 
     checker = _label_body(text, "try_signed_python", "winget_python312")
-    assert r'findstr /I /C:"\WindowsApps\"' in checker
+    # findstr treats \" inside /C:"..." as an escaped quote, so the trailing
+    # backslash never matches. /L keeps \WindowsApps literal.
+    assert r'findstr /I /L /C:"\WindowsApps"' in checker
+    assert r'\WindowsApps\"' not in text
     assert "Skipping WindowsApps Python stub" in checker
     assert '"%PY_CANDIDATE%" --version' in checker
     assert 'sys.version_info>=(3,12)' in checker
