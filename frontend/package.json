@@ -25,6 +25,6 @@
     "vitest": "^3.2.7"
   },
   "dependencies": {
-    "pdfjs-dist": "^6.3.289"
+    "pdfjs-dist": "6.3.289"
   }
 }

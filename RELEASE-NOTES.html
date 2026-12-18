@@ -113,6 +113,53 @@
 
       <article>
         <div class="row">
+          <h2>Search hits: show more, wider lines</h2>
+          <span class="chip">search-panel</span>
+          <span class="date">2026-12-12</span>
+        </div>
+        <ul>
+          <li><strong>New search collapses.</strong> Changing the search text, match case, whole word, or regex closes every expanded file and cancels hit loads still running, including Expand all. Changing only Context keeps those files open and refreshes their snippets.</li>
+          <li><strong>Show more.</strong> A file with more than 200 hits has a Show more row in the tree and in All hits. It loads the next 200, or the rest when fewer remain, and adds them under the hits already listed. A capped count is written with a plus. When every hit is loaded, the row goes away. When the list is capped and the server returns nothing further, the button is replaced by a short note. Open file stays a small link on that row. Enter on Show more loads the next hits; Up and Down move through the row and the hits that were added.</li>
+          <li><strong>Wide lines.</strong> Hit rows keep the full snippet, and the results pane scrolls sideways when a line is wider than the pane. Page numbers stay in view. File names, match counts, and arrows stay put.</li>
+          <li><strong>Context length.</strong> Short keeps about 24 characters before the match, Medium about 50, and Long about 90, cut at a word. The tooltip still shows the full line.</li>
+        </ul>
+      </article>
+
+      <article>
+        <div class="row">
+          <h2>Install when Application Control blocks uv</h2>
+          <span class="chip">install-4551</span>
+          <span class="date">2026-12-12</span>
+        </div>
+        <ul>
+          <li><strong>Error 4551.</strong> On some work PCs, Windows Smart App Control or Application Control blocks the unsigned Python that uv downloads. install.cmd notices that failure and tries a signed Python 3.12 or newer instead.</li>
+          <li>It looks for Python 3.12, 3.13, or 3.14 from the py launcher and the usual install folders. It skips the Windows Store stub under WindowsApps, and it does not accept Python 3.10 or 3.11.</li>
+          <li>If none of those is installed and winget is available, it installs the official Python 3.12 package, deletes the half-built <code>.venv</code>, and runs <code>uv sync --native-tls</code> again with that Python.</li>
+          <li>If winget is missing or that retry fails, install.cmd tells you to install Python 3.12 or newer from <a href="https://www.python.org/downloads/windows/">python.org</a> and run install.cmd again. The steps are written to <code>install.log</code>.</li>
+        </ul>
+      </article>
+
+      <article>
+        <div class="row">
+          <h2>Search hits in context</h2>
+          <span class="chip">20a9778</span>
+          <span class="date">2026-12-07</span>
+        </div>
+        <ul>
+          <li><strong>Hit lines.</strong> Each matching file has an expand arrow that lists hits on one line: the words before, the highlighted match, and the words after. PDF hits show the page number.</li>
+          <li><strong>200 hits per file.</strong> The tree and All hits show the first 200 hits in a file, then a note that says how many remain (with a plus when the count itself is capped). Clicking that note, or pressing Enter on it, opens the file. Arrow keys skip the note.</li>
+          <li><strong>All hits.</strong> A checkbox above the results switches to one flat list, grouped under file headings. About 50 files load as you scroll, and only the rows on screen are drawn.</li>
+          <li><strong>Peek.</strong> The bottom of the results shows the selected hit’s paragraph, with the term highlighted. Drag the handle to resize it, or collapse it. Up and Down move through hits and into the next file. Enter opens that hit. Escape returns to the search box.</li>
+          <li><strong>Open at the hit.</strong> The document find runs with the same options and scrolls to that match. If the surrounding words do not agree, the bookmark quote lookup finds the place. A PDF hit highlights that match and scrolls it into view, including when the PDF is already open.</li>
+          <li><strong>Context length</strong> (short, medium, or long), the All hits checkbox, and the peek’s height and collapsed state are saved with the app settings on this machine.</li>
+          <li><strong>Layout.</strong> The match count sits to the left of each file’s arrow, in a fixed column so the arrows line up. Expanded hits start just to the right of that arrow. Expand all and Collapse all are icon buttons on the context row; Expand all loads a few files at a time and stops if you collapse or change the search.</li>
+          <li><strong>Wrapped lines.</strong> A paragraph that breaks across lines in HTML, Markdown, or a PDF stays one paragraph in the peek. Two breaks (<code>&lt;br&gt;&lt;br&gt;</code> or a blank line) start a new one. When a file has more matches than the list can show, the count has a plus. A PDF page break no longer shows up as a stray symbol.</li>
+          <li><strong>PDF search no longer crashes the app.</strong> Searching several PDFs at once could stop the server; PDF text is now read one file at a time.</li>
+        </ul>
+      </article>
+
+      <article>
+        <div class="row">
           <h2>Bookmarks: saved view, safer files, better Continue reading</h2>
           <span class="chip">c2d8b26</span>
           <span class="date">2026-12-06</span>

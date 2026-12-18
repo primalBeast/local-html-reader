@@ -18,6 +18,7 @@ from lhr.extract import (
     count_text_matches,
     text_matches_query,
 )
+from lhr.limits import MATCH_CAP
 from lhr.paths import PathEscapeError, is_within, normalize_rel, resolve_under_root
 from lhr.projects import (
     add_folder as project_add_folder,
@@ -331,6 +332,8 @@ def _hit_for_file(
         }
         if needle and matches > 0:
             hit["match_count"] = matches
+            if matches >= MATCH_CAP:
+                hit["capped"] = True
         return hit
     except Exception:
         return None
@@ -689,6 +692,8 @@ def _tree_from_hits(hits: list[dict[str, Any]]) -> list[dict[str, Any]]:
                     node["mtime"] = hit.get("mtime", 0)
                     if hit.get("match_count"):
                         node["match_count"] = int(hit["match_count"])
+                    if hit.get("capped"):
+                        node["capped"] = True
                 else:
                     node["children"] = []
                 index[key] = node

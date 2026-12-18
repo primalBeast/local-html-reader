@@ -22,6 +22,10 @@ ALLOWED = {
     "sidebar_width",
     "search_history",
     "page_search_history",
+    "search_context",
+    "search_all_hits",
+    "search_peek_height",
+    "search_peek_collapsed",
 }
 
 HistoryBucket = Literal["search_history", "page_search_history"]

@@ -43,6 +43,7 @@ export type TreeNode = {
   size?: number;
   mtime?: number;
   match_count?: number;
+  capped?: boolean;
   children?: TreeNode[];
 };
 
@@ -114,6 +115,33 @@ function applySearchFlags(params: URLSearchParams, flags?: SearchFlags): void {
   if (flags?.wholeWord) params.set('whole_word', 'true');
 }
 
+export type SearchContextLength = 'short' | 'medium' | 'long';
+
+export type HitSnippet = {
+  index: number;
+  before: string;
+  match: string;
+  after: string;
+  page?: number;
+  /** 0-based index of this hit among hits on the same PDF page. Omitted for other files. */
+  page_index?: number;
+};
+
+export type HitsPage = {
+  total: number;
+  hits: HitSnippet[];
+  capped?: boolean;
+};
+
+export type HitParagraph = {
+  index: number;
+  page?: number;
+  page_index?: number;
+  paragraph: string;
+  match_start: number;
+  match_end: number;
+};
+
 export type Settings = {
   schema_version: number;
   roots: Array<{ id: string; path: string }>;
@@ -124,6 +152,10 @@ export type Settings = {
   sidebar_width: number;
   search_history: SearchHistoryItem[];
   page_search_history: SearchHistoryItem[];
+  search_context?: SearchContextLength;
+  search_all_hits?: boolean;
+  search_peek_height?: number;
+  search_peek_collapsed?: boolean;
   window: { last_host: string; last_port: number };
 };
 
@@ -292,6 +324,36 @@ export const api = {
     return request<{ tree: TreeNode[]; file_count: number; truncated: boolean; query: string }>(
       `/api/tree${qs ? `?${qs}` : ''}`,
     );
+  },
+  hits(
+    rootId: string,
+    rel: string,
+    q: string,
+    opts: {
+      flags?: SearchFlags;
+      context?: SearchContextLength;
+      offset?: number;
+      limit?: number;
+      signal?: AbortSignal;
+    } = {},
+  ) {
+    const params = new URLSearchParams({ root_id: rootId, rel, q });
+    if (opts.context) params.set('context', opts.context);
+    if (opts.offset) params.set('offset', String(opts.offset));
+    if (opts.limit) params.set('limit', String(opts.limit));
+    applySearchFlags(params, opts.flags);
+    return request<HitsPage>(`/api/hits?${params.toString()}`, { signal: opts.signal });
+  },
+  hitParagraph(
+    rootId: string,
+    rel: string,
+    index: number,
+    q: string,
+    opts: { flags?: SearchFlags; signal?: AbortSignal } = {},
+  ) {
+    const params = new URLSearchParams({ root_id: rootId, rel, q });
+    applySearchFlags(params, opts.flags);
+    return request<HitParagraph>(`/api/hits/${index}/paragraph?${params.toString()}`, { signal: opts.signal });
   },
   async treeStream(
     q: string | undefined,
