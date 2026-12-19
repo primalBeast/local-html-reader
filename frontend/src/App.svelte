@@ -3564,7 +3564,7 @@
         <input
           type="text"
           bind:value={projectNameDraft}
-          placeholder="Kingfisher"
+          placeholder="Project name"
           aria-label="Project name"
           spellcheck="false"
         />
