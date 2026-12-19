@@ -5,7 +5,7 @@
   import type { EventBus, PDFFindController, PDFLinkService, PDFViewer } from 'pdfjs-dist/web/pdf_viewer.mjs';
   import type { PDFDocumentProxy } from 'pdfjs-dist';
   import { pdfFindSettled, pdfMatchTarget, pdfPageMatchesReady, pdfReportedCounts, type PdfFindProgress } from './pdfMatch';
-  import { matchCharOffset, pdfMatchYFraction } from './searchMarkers';
+  import { matchCharOffset, pdfMatchYFraction, scrollbarMetrics, type ScrollbarMetrics } from './searchMarkers';
   import { indexMarkY } from './sideIndex';
   import { buildToc, destTop, topFraction, readingKeyFromPages, type OutlineNode, type TocRow } from './pdfOutline';
   import {
@@ -66,8 +66,12 @@
     onPageProgress?: (loaded: number, total: number, src: string) => void;
     onApi?: (api: PdfFindApi) => void;
     onPdfFind?: (info: { layer: PdfFindLayer; current: number; total: number; pending: boolean }) => void;
-    /** Normalized Y fractions (0..1) for the scrollbar ticks of one find layer. */
-    onMatchFractions?: (info: { layer: PdfFindLayer; fractions: number[] }) => void;
+    /** Normalized Y fractions (0..1) and the scroller's scrollbar metrics for one find layer. */
+    onMatchFractions?: (info: {
+      layer: PdfFindLayer;
+      fractions: number[];
+      metrics: ScrollbarMetrics;
+    }) => void;
     /** Adds “Bookmark this” to the right-click menu. */
     onBookmark?: () => void;
   } = $props();
@@ -498,8 +502,19 @@
       });
     }
 
+    function pdfScrollbarMetrics(): ScrollbarMetrics {
+      const root = scroller;
+      if (!root) return scrollbarMetrics(0, 0, 0, 0);
+      return scrollbarMetrics(
+        root.scrollHeight,
+        root.clientHeight,
+        Math.max(0, root.offsetWidth - root.clientWidth),
+        Math.max(0, root.offsetHeight - root.clientHeight),
+      );
+    }
+
     function publishMarkerLayer(layer: PdfFindLayer) {
-      onMatchFractions?.({ layer, fractions: layoutMarkerLayer(layer) });
+      onMatchFractions?.({ layer, fractions: layoutMarkerLayer(layer), metrics: pdfScrollbarMetrics() });
     }
 
     function publishMarkerLayers() {
@@ -814,6 +829,10 @@
         if (pdfViewer) applyExternalScale(pdfViewer, latestScale, true);
         suspendScaleEffect = false;
         placeTocLine();
+        publishMarkerLayers();
+      });
+      bus.on('pagesloaded', () => {
+        publishMarkerLayers();
       });
       bus.on('scalechanging', (evt: { scale?: number }) => {
         placeTocLine();
@@ -1006,6 +1025,8 @@
     if (scroller && typeof ResizeObserver !== 'undefined') {
       markerObserver = new ResizeObserver(() => publishMarkerLayers());
       markerObserver.observe(scroller);
+      // Page boxes grow the inner viewer after pagesinit; the scroller's own box does not.
+      if (host) markerObserver.observe(host);
     }
     viewerReady = true;
 

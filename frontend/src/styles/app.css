@@ -1454,14 +1454,17 @@ input[type="text"]:focus {
   flex-direction: column;
 }
 
+/* The stage box is the scrollport: the iframe fills it, and the PDF scroller is
+   inset 0 on .pdf-frame (also inset 0), so top/bottom are the scrollbar's own edges.
+   Inline insets then drop the stepper arrows and the horizontal corner. */
 .search-markers {
   position: absolute;
-  right: 0;
-  top: 0;
-  bottom: 0;
-  width: 15px;
   z-index: 4;
   pointer-events: none;
+}
+
+.search-markers.is-hidden {
+  display: none;
 }
 
 .search-markers canvas {

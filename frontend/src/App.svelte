@@ -86,7 +86,12 @@
   } from './lib/searchHits';
   import { autofocusFirst } from './lib/autofocusFirst';
   import { findCounterLabel, shouldAcceptIframeLoad } from './lib/findCounter';
-  import { documentMarkFraction } from './lib/searchMarkers';
+  import {
+    emptyScrollbarMetrics,
+    htmlMarkFraction,
+    scrollbarMetrics,
+    type ScrollbarMetrics,
+  } from './lib/searchMarkers';
 
   let roots = $state<Root[]>([]);
   let projects = $state<Project[]>([]);
@@ -606,6 +611,8 @@
   let htmlPageFractions = $state<number[]>([]);
   let pdfListFractions = $state<number[]>([]);
   let pdfPageFractions = $state<number[]>([]);
+  let htmlMetrics = $state<ScrollbarMetrics>(emptyScrollbarMetrics());
+  let pdfMetrics = $state<ScrollbarMetrics>(emptyScrollbarMetrics());
   let placeHit: {
     key: string;
     index: number;
@@ -1871,6 +1878,8 @@
     pdfPageFractions = [];
     htmlListFractions = [];
     htmlPageFractions = [];
+    pdfMetrics = emptyScrollbarMetrics();
+    htmlMetrics = emptyScrollbarMetrics();
     pageMarks = [];
     listMarks = [];
     listMatchCount = 0;
@@ -1911,6 +1920,8 @@
     pdfPageFractions = [];
     htmlListFractions = [];
     htmlPageFractions = [];
+    pdfMetrics = emptyScrollbarMetrics();
+    htmlMetrics = emptyScrollbarMetrics();
     pageQuery = '';
     pageMarks = [];
     listMarks = [];
@@ -2058,17 +2069,119 @@
     }
   }
 
-  function markerFractionsFor(marks: HTMLElement[]): number[] {
+  const SCROLL_OVERFLOW = new Set(['auto', 'scroll', 'overlay']);
+
+  /** Window/document scroll. An overflow box inside the page is not the window. */
+  function usesWindowScrollbar(doc: Document, container: Element): boolean {
+    const root = doc.scrollingElement ?? doc.documentElement;
+    return container === root || container === doc.documentElement;
+  }
+
+  function overflowsY(el: HTMLElement): boolean {
+    const view = el.ownerDocument.defaultView;
+    if (!view) return false;
+    return SCROLL_OVERFLOW.has(view.getComputedStyle(el).overflowY);
+  }
+
+  /** First overflow:auto/scroll ancestor when the document itself does not scroll. */
+  function scrollableAncestor(mark: HTMLElement): HTMLElement | null {
+    const doc = mark.ownerDocument;
+    let node = mark.parentElement;
+    while (node && node !== doc.documentElement) {
+      if (node.scrollHeight > node.clientHeight + 1 && overflowsY(node)) return node;
+      node = node.parentElement;
+    }
+    return null;
+  }
+
+  function firstConnectedMark(): HTMLElement | null {
+    for (const mark of listMarks) {
+      if (mark.isConnected) return mark;
+    }
+    for (const mark of pageMarks) {
+      if (mark.isConnected) return mark;
+    }
+    return null;
+  }
+
+  /**
+   * The scroller the thumb belongs to. The document's scrolling element, unless
+   * that element does not scroll — then the scrollable ancestor of the first mark.
+   */
+  function activeHtmlScrollContainer(doc: Document, mark: HTMLElement | null): Element {
+    const root = doc.scrollingElement ?? doc.documentElement;
+    if (root && root.scrollHeight > root.clientHeight + 1) return root;
+    if (mark) {
+      const inner = scrollableAncestor(mark);
+      if (inner) return inner;
+    }
+    return root ?? doc.documentElement;
+  }
+
+  /**
+   * Visual px per CSS px. `documentElement.style.zoom` is set to `docZoom`
+   * (unitless). That is the ratio docZoom.ts measures: at 50%, scrollTop 100
+   * moves content 50 visual px.
+   */
+  function parseZoom(raw: string | null | undefined): number | null {
+    const value = Number.parseFloat(raw ?? '');
+    if (!Number.isFinite(value) || value < 0.1 || value > 8) return null;
+    return value;
+  }
+
+  function liveHtmlZoom(doc: Document): number {
+    const styled = parseZoom(doc.documentElement?.style?.getPropertyValue('zoom'));
+    if (styled != null) return styled;
+    const computed = parseZoom(doc.defaultView?.getComputedStyle(doc.documentElement).getPropertyValue('zoom'));
+    if (computed != null) return computed;
+    return docZoom > 0 && Number.isFinite(docZoom) ? docZoom : 1;
+  }
+
+  function measureHtmlScrollbar(doc: Document, frame: HTMLIFrameElement, container: Element): ScrollbarMetrics {
+    const scrollHeight = container.scrollHeight || 0;
+    const clientHeight = container.clientHeight || 0;
+    let scrollbarWidth = 0;
+    let horizontalScrollbarHeight = 0;
+    if (usesWindowScrollbar(doc, container)) {
+      const docEl = doc.documentElement;
+      scrollbarWidth = Math.max(0, frame.clientWidth - docEl.clientWidth);
+      horizontalScrollbarHeight = Math.max(0, frame.clientHeight - docEl.clientHeight);
+    } else if (container instanceof HTMLElement) {
+      scrollbarWidth = Math.max(0, container.offsetWidth - container.clientWidth);
+      horizontalScrollbarHeight = Math.max(0, container.offsetHeight - container.clientHeight);
+    }
+    return scrollbarMetrics(scrollHeight, clientHeight, scrollbarWidth, horizontalScrollbarHeight);
+  }
+
+  function markerFractionsFor(
+    marks: HTMLElement[],
+    doc: Document,
+    container: Element,
+    zoom: number,
+  ): number[] {
     if (!marks.length) return [];
-    const doc = iframeDoc();
-    const win = doc?.defaultView;
-    if (!doc || !win) return [];
-    const docH = doc.documentElement?.scrollHeight || 0;
-    const bodyH = doc.body?.scrollHeight || 0;
+    const root = usesWindowScrollbar(doc, container);
+    const scrollTop = root
+      ? (doc.defaultView?.scrollY ?? (container instanceof HTMLElement ? container.scrollTop : 0))
+      : container instanceof HTMLElement
+        ? container.scrollTop
+        : 0;
+    const containerTop = root || !(container instanceof HTMLElement) ? 0 : container.getBoundingClientRect().top;
+    const scrollHeight = container.scrollHeight || 0;
     const out: number[] = [];
     for (const mark of marks) {
       if (!mark.isConnected) continue;
-      out.push(documentMarkFraction(mark.getBoundingClientRect().top, win.scrollY, docH, bodyH));
+      const rect = mark.getBoundingClientRect();
+      out.push(
+        htmlMarkFraction({
+          rectTop: rect.top,
+          rectHeight: rect.height,
+          containerTop,
+          scrollTop,
+          scrollHeight,
+          zoom,
+        }),
+      );
     }
     return out;
   }
@@ -2077,14 +2190,27 @@
     if (!selected || isPdfHit(selected)) {
       htmlListFractions = [];
       htmlPageFractions = [];
+      htmlMetrics = emptyScrollbarMetrics();
       return;
     }
-    htmlListFractions = markerFractionsFor(listMarks);
-    htmlPageFractions = markerFractionsFor(pageMarks);
+    const doc = iframeDoc();
+    const frame = iframeEl;
+    if (!doc || !frame) {
+      htmlListFractions = [];
+      htmlPageFractions = [];
+      htmlMetrics = emptyScrollbarMetrics();
+      return;
+    }
+    const container = activeHtmlScrollContainer(doc, firstConnectedMark());
+    htmlMetrics = measureHtmlScrollbar(doc, frame, container);
+    const zoom = liveHtmlZoom(doc);
+    htmlListFractions = markerFractionsFor(listMarks, doc, container, zoom);
+    htmlPageFractions = markerFractionsFor(pageMarks, doc, container, zoom);
   }
 
   let markerList = $derived(isPdfHit(selected) ? pdfListFractions : htmlListFractions);
   let markerPage = $derived(isPdfHit(selected) ? pdfPageFractions : htmlPageFractions);
+  let markerMetrics = $derived(isPdfHit(selected) ? pdfMetrics : htmlMetrics);
 
   function isPdfHit(doc: DocumentHit | null): boolean {
     return Boolean(doc?.rel?.toLowerCase().endsWith('.pdf'));
@@ -2472,6 +2598,9 @@
     if (typeof ResizeObserver !== 'undefined') {
       frameObserver = new ResizeObserver(onFrameResize);
       frameObserver.observe(frame);
+      // Late images and fonts grow the document after the first load event.
+      if (doc.documentElement) frameObserver.observe(doc.documentElement);
+      if (doc.body) frameObserver.observe(doc.body);
     }
     const onFrameMouseDown = () => {
       selectionButton = null;
@@ -3316,7 +3445,7 @@
         </div>
         <div class="viewer-stage">
           <div class="index-line" bind:this={indexLineEl}></div>
-          <SearchMarkers list={markerList} page={markerPage} />
+          <SearchMarkers list={markerList} page={markerPage} metrics={markerMetrics} />
           {#if selected && (!isPdfHit(selected) || heldHtml)}
             {#key `${(heldHtml ?? selected).root_id}:${(heldHtml ?? selected).rel}`}
               <iframe
@@ -3346,6 +3475,7 @@
                 if (!selected || !isPdfHit(selected)) return;
                 if (info.layer === 'list') pdfListFractions = info.fractions;
                 else pdfPageFractions = info.fractions;
+                pdfMetrics = info.metrics;
               }}
               onBookmark={bookmarksReadOnly ? undefined : () => openBookmarkEditor()}
             />
