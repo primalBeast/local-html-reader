@@ -164,7 +164,12 @@ def select_project(slug: str) -> dict[str, Any]:
     return proj
 
 
-def create_project(name: str) -> dict[str, Any]:
+def create_project(name: str, first_folder: str | None = None) -> dict[str, Any]:
+    # Check the folder before any project file is written. A bad path must not
+    # leave an empty project behind.
+    raw_folder = (first_folder or "").strip()
+    if raw_folder:
+        _validate_abs_dir(raw_folder)
     label = (name or "").strip() or "Untitled"
     base = slugify(label)
     slug = base
@@ -188,6 +193,16 @@ def create_project(name: str) -> dict[str, Any]:
     settings = load_settings()
     epoch = int(settings.get("projects_epoch") or 0) + 1
     patch_settings({"last_project_slug": slug, "last_document": None, "projects_epoch": epoch})
+    if raw_folder:
+        try:
+            add_folder(slug, raw_folder)
+        except Exception:
+            try:
+                delete_project(slug)
+            except Exception:
+                pass
+            raise
+        return load_project(slug)
     return _decorate(data)
 
 

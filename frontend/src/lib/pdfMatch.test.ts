@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { pdfFindSettled, pdfMatchTarget, pdfPageMatchesReady } from './pdfMatch';
+import { matchOrdinal, pdfFindSettled, pdfMatchTarget, pdfPageMatchesReady, pdfReportedCounts, sumPageMatches } from './pdfMatch';
 
 describe('pdfMatchTarget', () => {
   const pages = [[4], [10, 20, 30], []];
@@ -18,6 +18,54 @@ describe('pdfMatchTarget', () => {
     expect(pdfMatchTarget(pages, 0, 0)).toBeNull();
     expect(pdfMatchTarget(pages, 2, -1)).toBeNull();
     expect(pdfMatchTarget(null, 1, 0)).toBeNull();
+  });
+});
+
+describe('pdfReportedCounts', () => {
+  const pageMatches = [[4], [10, 20, 30], [8]];
+
+  it('sums matches and reports the selected match as 1-based', () => {
+    expect(sumPageMatches(pageMatches)).toBe(5);
+    expect(matchOrdinal(pageMatches, { pageIdx: 1, matchIdx: 2 })).toBe(4);
+    expect(matchOrdinal(pageMatches, { pageIdx: 0, matchIdx: -1 })).toBe(0);
+  });
+
+  it('keeps the selected index when a late event resets current to 1', () => {
+    const counts = pdfReportedCounts({
+      eventCurrent: 1,
+      eventTotal: 1,
+      selected: { pageIdx: 1, matchIdx: 2 },
+      pageMatches,
+      matchesCountTotal: 1,
+      preferSelected: true,
+    });
+    expect(counts).toEqual({ current: 4, total: 5 });
+  });
+
+  it('trusts the event when the user is stepping with the find bar', () => {
+    expect(
+      pdfReportedCounts({
+        eventCurrent: 2,
+        eventTotal: 5,
+        selected: { pageIdx: 1, matchIdx: 2 },
+        pageMatches,
+        matchesCountTotal: 5,
+        preferSelected: false,
+      }),
+    ).toEqual({ current: 2, total: 5 });
+  });
+
+  it('uses the event current when follow is active but nothing is selected yet', () => {
+    expect(
+      pdfReportedCounts({
+        eventCurrent: 1,
+        eventTotal: 3,
+        selected: { pageIdx: 0, matchIdx: -1 },
+        pageMatches,
+        matchesCountTotal: 3,
+        preferSelected: true,
+      }),
+    ).toEqual({ current: 1, total: 5 });
   });
 });
 

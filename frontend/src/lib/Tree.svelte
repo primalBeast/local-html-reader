@@ -148,7 +148,7 @@
   }
 
   function onTreeKeydown(event: KeyboardEvent) {
-    if (event.target instanceof Element && event.target.closest('.hit-list, .hit-row, .hits-more, .peek-pane')) return;
+    if (event.target instanceof Element && event.target.closest('.hit-list, .hit-row, .hits-more')) return;
     if (event.key === 'ArrowDown') {
       event.preventDefault();
       moveSelection(1);

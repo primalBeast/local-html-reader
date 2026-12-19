@@ -14,7 +14,7 @@ import {
   type Anchor,
   type HtmlResolution,
 } from './anchor';
-import type { HitParagraph, HitSnippet, HitsPage, SearchContextLength, TreeNode } from './api';
+import type { HitSnippet, HitsPage, SearchContextLength, TreeNode } from './api';
 
 export type { HitSnippet, HitsPage, SearchContextLength };
 export type ContextLength = SearchContextLength;
@@ -28,15 +28,12 @@ export const HIT_PAGE_LIMIT = 200;
 export const PANEL_HIT_CAP = 200;
 export const ROW_HEIGHT = 28;
 export const VIRTUAL_OVERSCAN = 8;
-export const PEEK_DEFAULT = 160;
-export const PEEK_MIN = 72;
-export const PEEK_MAX = 420;
 /** How many hit lists Expand all fetches at once. */
 export const EXPAND_ALL_CONCURRENCY = 5;
 
 const CONTEXT_AGREE = 12;
-const HIT_FOCUS = '.hit-list, .hit-row, .hits-more, .peek-body';
-const HIT_IGNORE = '.peek-collapse, .peek-resize, .hits-toggle, .context-select, .all-hits-toggle';
+const HIT_FOCUS = '.hit-list, .hit-row, .hits-more';
+const HIT_IGNORE = '.hits-toggle, .context-select, .all-hits-toggle';
 
 export type FileRef = {
   root_id: string;
@@ -283,7 +280,7 @@ const LINE_SEP = /\u2028|\u2029/g;
 /**
  * PDF page breaks are U+000C. A <br> inside a paragraph is U+2028.
  * One-line rows drop both so they never show as a stray symbol.
- * The peek turns them into line breaks.
+ * A multiline caller keeps them as line breaks.
  */
 export function displayHitText(text: string, multiline = false): string {
   const raw = text || '';
@@ -683,7 +680,7 @@ export function hitKeyAction(key: string): HitKeyAction {
   }
 }
 
-/** True when the event target is the hit list or the peek body, not a control inside them. */
+/** True when the event target is the hit list, not a control inside it. */
 export function isHitFocusTarget(target: EventTarget | null): boolean {
   if (!target || typeof (target as Element).closest !== 'function') return false;
   const el = target as Element;
@@ -826,106 +823,6 @@ export function persistSearchPanel(
 ): void {
   void storage;
   save(searchPanelPatch(panel));
-}
-
-export function clampPeekHeight(height: number, max = PEEK_MAX): number {
-  if (!Number.isFinite(height)) return PEEK_DEFAULT;
-  return Math.round(Math.min(max, Math.max(PEEK_MIN, height)));
-}
-
-export const PEEK_SAVE_DELAY = 300;
-
-export type PeekSettings = {
-  search_peek_height: number;
-  search_peek_collapsed: boolean;
-};
-
-export function normalizePeekHeight(value: unknown): number {
-  if (typeof value === 'number' && Number.isFinite(value)) return clampPeekHeight(value);
-  if (typeof value === 'string' && value.trim()) {
-    const n = Number(value);
-    if (Number.isFinite(n)) return clampPeekHeight(n);
-  }
-  return PEEK_DEFAULT;
-}
-
-export function normalizePeekCollapsed(value: unknown): boolean {
-  return value === true;
-}
-
-export function readPeekSettings(
-  raw: { search_peek_height?: unknown; search_peek_collapsed?: unknown } | null | undefined,
-): PeekSettings {
-  return {
-    search_peek_height: normalizePeekHeight(raw?.search_peek_height),
-    search_peek_collapsed: normalizePeekCollapsed(raw?.search_peek_collapsed),
-  };
-}
-
-/** Body for PATCH /api/settings. Epoch fields are not included. */
-export function peekSettingsPatch(peek: PeekSettings): PeekSettings {
-  return {
-    search_peek_height: normalizePeekHeight(peek.search_peek_height),
-    search_peek_collapsed: peek.search_peek_collapsed === true,
-  };
-}
-
-/**
- * Save the peek on the server. `storage` is accepted so a test can prove
- * these keys are never written to localStorage.
- */
-export function persistPeekSettings(
-  peek: PeekSettings,
-  save: (body: PeekSettings) => void,
-  storage?: { setItem: (key: string, value: string) => void },
-): void {
-  void storage;
-  save(peekSettingsPatch(peek));
-}
-
-/** Drag resets the timer. `flush` saves immediately (pointer-up or collapse). */
-export function createPeekSaver(save: (body: PeekSettings) => void, delay = PEEK_SAVE_DELAY) {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  let latest: PeekSettings | null = null;
-  const write = () => {
-    timer = undefined;
-    if (!latest) return;
-    const body = latest;
-    latest = null;
-    persistPeekSettings(body, save);
-  };
-  return {
-    drag(peek: PeekSettings) {
-      latest = peek;
-      if (timer) clearTimeout(timer);
-      timer = setTimeout(write, delay);
-    },
-    flush(peek: PeekSettings) {
-      latest = peek;
-      if (timer) clearTimeout(timer);
-      write();
-    },
-    cancel() {
-      if (timer) clearTimeout(timer);
-      timer = undefined;
-      latest = null;
-    },
-  };
-}
-
-export function splitParagraph(
-  paragraph: string,
-  start: number,
-  end: number,
-): { before: string; match: string; after: string } {
-  const a = Math.max(0, Math.min(Number.isFinite(start) ? start : 0, paragraph.length));
-  const b = Math.max(a, Math.min(Number.isFinite(end) ? end : a, paragraph.length));
-  return { before: paragraph.slice(0, a), match: paragraph.slice(a, b), after: paragraph.slice(b) };
-}
-
-export function paragraphParts(body: HitParagraph | null): { before: string; match: string; after: string } | null {
-  if (!body) return null;
-  return splitParagraph(body.paragraph || '', body.match_start, body.match_end);
 }
 
 function sharedTail(a: string, b: string): number {

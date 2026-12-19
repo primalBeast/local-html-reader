@@ -6,11 +6,9 @@
     FILES_PER_PAGE,
     HitSession,
     ROW_HEIGHT,
-    clampPeekHeight,
     EXPAND_ALL_CONCURRENCY,
     collectHits,
     collapseAllState,
-    displayHitText,
     expandAllState,
     expandedAfterQuery,
     fileFromNode,
@@ -35,10 +33,8 @@
     oneLine,
     queryKey,
     queryTransition,
-    searchKey,
     rowBefore,
     rowBeforeChars,
-    paragraphParts,
     rowIndexForHit,
     runTaskPool,
     showMoreFor,
@@ -51,7 +47,6 @@
     type HitQuery,
     type HitSnippet,
     type NavThen,
-    type PeekSettings,
     type ShowMore,
   } from './searchHits';
 
@@ -65,10 +60,6 @@
     wholeWord,
     context,
     allHits,
-    peekHeight = 160,
-    peekCollapsed = false,
-    onPeek,
-    onPeekDrag,
     loading = false,
     noRoots = false,
     searching = false,
@@ -88,10 +79,6 @@
     wholeWord: boolean;
     context: ContextLength;
     allHits: boolean;
-    peekHeight?: number;
-    peekCollapsed?: boolean;
-    onPeek?: (peek: PeekSettings, immediate: boolean) => void;
-    onPeekDrag?: (active: boolean) => void;
     loading?: boolean;
     noRoots?: boolean;
     searching?: boolean;
@@ -120,12 +107,6 @@
   /** Query the panel last applied. Context-only changes do not clear `expanded`. */
   let appliedQuery: HitQuery | null = null;
   let appliedAll = false;
-  let peekDragging = $state(false);
-  let paragraphText = $state<{ before: string; match: string; after: string } | null>(null);
-  let paragraphLoading = $state(false);
-  let paragraphError = $state(false);
-  let paraAbort: AbortController | null = null;
-  let paraGen = 0;
   let expandRun: AbortController | null = null;
 
   type PendingCursor = { fileKey: string; then: NavThen; afterIndex?: number; focusRow: boolean };
@@ -287,8 +268,6 @@
           // A new search starts every file from its first 200 hits again.
           readyCache.clear();
           selectedHit = null;
-          paragraphText = null;
-          paraAbort?.abort();
         }
         bump();
       }
@@ -353,48 +332,9 @@
     return () => observer.disconnect();
   });
 
-  $effect(() => {
-    const hit = selectedHit;
-    // Context length does not change the paragraph, so a Context: change must not reload the peek.
-    const ident = searchKey({ q: query.trim(), regex, matchCase, wholeWord, context: 'medium' });
-    void ident;
-    const captured = untrack(() => activeQuery());
-    paraAbort?.abort();
-    const ac = new AbortController();
-    paraAbort = ac;
-    if (!hit || !captured.q) {
-      paragraphText = null;
-      paragraphLoading = false;
-      paragraphError = false;
-      return;
-    }
-    paragraphLoading = true;
-    paragraphError = false;
-    paragraphText = null;
-    const gen = ++paraGen;
-    void api
-      .hitParagraph(hit.file.root_id, hit.file.rel, hit.hit.index, captured.q, {
-        flags: { regex: captured.regex, matchCase: captured.matchCase, wholeWord: captured.wholeWord },
-        signal: ac.signal,
-      })
-      .then((body) => {
-        if (ac.signal.aborted || gen !== paraGen) return;
-        paragraphText = paragraphParts(body);
-        paragraphLoading = false;
-      })
-      .catch((err) => {
-        if (isAbortError(err) || ac.signal.aborted || gen !== paraGen) return;
-        paragraphText = null;
-        paragraphError = true;
-        paragraphLoading = false;
-      });
-    return () => ac.abort();
-  });
-
   onDestroy(() => {
     cancelExpandQueue();
     session.cancel();
-    paraAbort?.abort();
   });
 
   function noteRowWidth() {
@@ -714,55 +654,18 @@
       } else if (selectedHit) onOpenHit(selectedHit.file, selectedHit.hit);
       return;
     }
-    const fromPeek = event.target instanceof Element && Boolean(event.target.closest('.peek-body'));
     if (note) {
-      moveHit(activation === 'move-next' ? 1 : -1, !fromPeek, fileKey(note.file));
+      moveHit(activation === 'move-next' ? 1 : -1, true, fileKey(note.file));
       return;
     }
     const focused = hitFromRow(event.target);
     if (focused) selectedHit = focused;
-    moveHit(activation === 'move-next' ? 1 : -1, !fromPeek);
+    moveHit(activation === 'move-next' ? 1 : -1, true);
   }
 
   function openHit(file: FileRef, hit: HitSnippet) {
     selectedHit = { file, hit };
     onOpenHit(file, hit);
-  }
-
-  function publishPeek(height: number, collapsed: boolean, immediate: boolean) {
-    onPeek?.({ search_peek_height: clampPeekHeight(height), search_peek_collapsed: collapsed }, immediate);
-  }
-
-  function onPeekDown(event: PointerEvent) {
-    if (peekCollapsed) return;
-    event.preventDefault();
-    peekDragging = true;
-    onPeekDrag?.(true);
-    const startY = event.clientY;
-    const startH = peekHeight;
-    const collapsed = peekCollapsed;
-    let latest = startH;
-    const target = event.currentTarget as HTMLElement;
-    target.setPointerCapture(event.pointerId);
-    const move = (ev: PointerEvent) => {
-      latest = clampPeekHeight(startH + (startY - ev.clientY));
-      publishPeek(latest, collapsed, false);
-    };
-    const up = () => {
-      publishPeek(latest, collapsed, true);
-      peekDragging = false;
-      onPeekDrag?.(false);
-      target.removeEventListener('pointermove', move);
-      target.removeEventListener('pointerup', up);
-      target.removeEventListener('pointercancel', up);
-    };
-    target.addEventListener('pointermove', move);
-    target.addEventListener('pointerup', up);
-    target.addEventListener('pointercancel', up);
-  }
-
-  function togglePeek() {
-    publishPeek(peekHeight, !peekCollapsed, true);
   }
 
   function hitLabel(file: FileRef): string {
@@ -949,41 +852,4 @@
       />
     {/if}
   </div>
-  {#if query.trim()}
-    <section class="peek-pane" class:collapsed={peekCollapsed} style:height={peekCollapsed ? undefined : `${peekHeight}px`}>
-      <button
-        class="peek-resize"
-        class:active={peekDragging}
-        type="button"
-        aria-label="Resize peek"
-        onpointerdown={onPeekDown}
-      ></button>
-      <div class="peek-bar">
-        <button
-          class="peek-collapse"
-          type="button"
-          aria-expanded={!peekCollapsed}
-          onclick={togglePeek}
-        >{peekCollapsed ? '▸' : '▾'} Peek</button>
-        {#if selectedHit}
-          <span class="peek-title" title={selectedHit.file.rel}>{hitLabel(selectedHit.file)}</span>
-          {#if selectedHit.hit.page != null}<span class="hit-page">{selectedHit.hit.page}</span>{/if}
-        {/if}
-      </div>
-      {#if !peekCollapsed}
-        <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_static_element_interactions, a11y_no_noninteractive_element_interactions -->
-        <div class="peek-body" role="region" aria-label="Hit paragraph" tabindex="0" onkeydown={onHitKeydown}>
-          {#if paragraphLoading}
-            <div class="hits-loading" role="status">Loading paragraph…</div>
-          {:else if paragraphError}
-            <span class="muted">Couldn't load this paragraph.</span>
-          {:else if paragraphText}
-            <p class="peek-paragraph">{displayHitText(paragraphText.before, true)}<span class="hit-match">{displayHitText(paragraphText.match, true)}</span>{displayHitText(paragraphText.after, true)}</p>
-          {:else}
-            <span class="muted">Select a hit to preview its paragraph.</span>
-          {/if}
-        </div>
-      {/if}
-    </section>
-  {/if}
 </div>

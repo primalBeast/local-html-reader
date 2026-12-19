@@ -140,48 +140,46 @@ def test_search_context_settings(client: TestClient):
     assert short.json()["projects_epoch"] == 4
 
 
-def test_search_peek_settings(client: TestClient):
-    """Peek height and collapsed live next to the other search settings and do not bump epochs."""
-    client.patch("/api/settings", json={"projects_epoch": 4})
-    before = client.get("/api/settings").json()
-    assert before["search_peek_height"] == 160
-    assert before["search_peek_collapsed"] is False
-    assert before["projects_epoch"] == 4
+def test_legacy_search_peek_keys_are_ignored(client: TestClient):
+    """Old settings.json files may still store the removed peek. Load drops them."""
+    from lhr.json_io import read_json, write_json
+    from lhr.paths import settings_path
 
-    bad = client.patch(
+    path = settings_path()
+    stored = read_json(path)
+    assert isinstance(stored, dict)
+    stored["search_peek_height"] = 200
+    stored["search_peek_collapsed"] = True
+    stored["search_context"] = "short"
+    write_json(path, stored)
+
+    loaded = client.get("/api/settings")
+    assert loaded.status_code == 200
+    body = loaded.json()
+    assert "search_peek_height" not in body
+    assert "search_peek_collapsed" not in body
+    assert body["search_context"] == "short"
+
+    patched = client.patch(
         "/api/settings",
-        json={"search_peek_height": "tall", "search_peek_collapsed": "yes"},
+        json={
+            "search_peek_height": 300,
+            "search_peek_collapsed": False,
+            "search_context": "long",
+        },
     )
-    assert bad.status_code == 200
-    assert bad.json()["search_peek_height"] == 160
-    assert bad.json()["search_peek_collapsed"] is False
-    assert bad.json()["projects_epoch"] == 4
-    assert bad.json()["bookmarks_epoch"] == before["bookmarks_epoch"]
+    assert patched.status_code == 200
+    again = patched.json()
+    assert "search_peek_height" not in again
+    assert "search_peek_collapsed" not in again
+    assert again["search_context"] == "long"
+    assert again["projects_epoch"] == body["projects_epoch"]
 
-    low = client.patch("/api/settings", json={"search_peek_height": 10, "search_peek_collapsed": 1})
-    assert low.json()["search_peek_height"] == 72
-    assert low.json()["search_peek_collapsed"] is False
-    assert low.json()["projects_epoch"] == 4
-    assert low.json()["bookmarks_epoch"] == before["bookmarks_epoch"]
-
-    high = client.patch(
-        "/api/settings",
-        json={"search_peek_height": 9999, "search_peek_collapsed": True},
-    )
-    assert high.json()["search_peek_height"] == 420
-    assert high.json()["search_peek_collapsed"] is True
-    assert high.json()["projects_epoch"] == 4
-    assert high.json()["bookmarks_epoch"] == before["bookmarks_epoch"]
-
-    again = client.get("/api/settings").json()
-    assert again["search_peek_height"] == 420
-    assert again["search_peek_collapsed"] is True
-    assert again["projects_epoch"] == 4
-    assert again["bookmarks_epoch"] == before["bookmarks_epoch"]
-
-    mid = client.patch("/api/settings", json={"search_peek_height": 200.6, "search_peek_collapsed": False})
-    assert mid.json()["search_peek_height"] == 201
-    assert mid.json()["search_peek_collapsed"] is False
+    on_disk = read_json(path)
+    assert isinstance(on_disk, dict)
+    assert "search_peek_height" not in on_disk
+    assert "search_peek_collapsed" not in on_disk
+    assert on_disk["search_context"] == "long"
 
 
 def test_settings_round_trip(client: TestClient):
@@ -587,6 +585,54 @@ def test_projects_isolate_folders(client: TestClient, tmp_path: Path, docs_tree:
     rels_a = {d["rel"] for d in client.get("/api/documents").json()["documents"]}
     assert "index.html" in rels_a
     assert "bravo.html" not in rels_a
+
+
+def test_create_project_with_first_folder(client: TestClient, tmp_path: Path):
+    folder = tmp_path / "first-docs"
+    folder.mkdir()
+    (folder / "welcome.html").write_text("<html>welcome FIRSTFOLDER</html>", encoding="utf-8")
+    created = client.post("/api/projects", json={"name": "With Folder", "path": str(folder)})
+    assert created.status_code == 201, created.text
+    body = created.json()
+    assert body["name"] == "With Folder"
+    assert body["folders"]
+    assert body["folders"][0]["exists"] is True
+    assert Path(body["folders"][0]["path"]) == folder.resolve()
+    assert client.get("/api/projects").json()["current_slug"] == body["slug"]
+    rels = {d["rel"] for d in client.get("/api/documents").json()["documents"]}
+    assert "welcome.html" in rels
+
+
+def test_invalid_first_folder_does_not_create_a_project(client: TestClient, tmp_path: Path):
+    before = client.get("/api/projects").json()
+    slugs = {p["slug"] for p in before["projects"]}
+    current = before["current_slug"]
+    missing = tmp_path / "missing-docs"
+    bad = client.post("/api/projects", json={"name": "Orphan", "path": str(missing)})
+    assert bad.status_code == 400
+    assert "directory" in bad.json()["detail"]
+    relative = client.post("/api/projects", json={"name": "Orphan", "path": "docs/html"})
+    assert relative.status_code == 400
+    a_file = tmp_path / "not-a-folder.txt"
+    a_file.write_text("x", encoding="utf-8")
+    not_dir = client.post("/api/projects", json={"name": "Orphan", "path": str(a_file)})
+    assert not_dir.status_code == 400
+    after = client.get("/api/projects").json()
+    assert {p["slug"] for p in after["projects"]} == slugs
+    assert after["current_slug"] == current
+    assert all(p["name"] != "Orphan" for p in after["projects"])
+
+
+def test_create_project_without_first_folder(client: TestClient):
+    omitted = client.post("/api/projects", json={"name": "Plain"})
+    assert omitted.status_code == 201, omitted.text
+    assert omitted.json()["folders"] == []
+    blank = client.post("/api/projects", json={"name": "Blank Folder", "path": "   "})
+    assert blank.status_code == 201, blank.text
+    assert blank.json()["folders"] == []
+    null_path = client.post("/api/projects", json={"name": "Null Folder", "path": None})
+    assert null_path.status_code == 201, null_path.text
+    assert null_path.json()["folders"] == []
 
 
 def test_project_query_does_not_need_global_select(client: TestClient, tmp_path: Path, docs_tree: dict[str, Path]):

@@ -133,15 +133,6 @@ export type HitsPage = {
   capped?: boolean;
 };
 
-export type HitParagraph = {
-  index: number;
-  page?: number;
-  page_index?: number;
-  paragraph: string;
-  match_start: number;
-  match_end: number;
-};
-
 export type Settings = {
   schema_version: number;
   roots: Array<{ id: string; path: string }>;
@@ -154,8 +145,6 @@ export type Settings = {
   page_search_history: SearchHistoryItem[];
   search_context?: SearchContextLength;
   search_all_hits?: boolean;
-  search_peek_height?: number;
-  search_peek_collapsed?: boolean;
   window: { last_host: string; last_port: number };
 };
 
@@ -212,6 +201,15 @@ export type HelpDocument = {
   skipped: string;
 };
 
+/** POST /api/projects body. An empty first folder is omitted so create stays name-only. */
+export function projectCreateBody(
+  name: string,
+  folder?: string,
+): { name: string; path?: string } {
+  const path = (folder ?? '').trim();
+  return path ? { name, path } : { name };
+}
+
 export const api = {
   health: () => request<{ status: string; version: string }>('/health'),
   help: () => request<HelpDocument>('/api/help'),
@@ -262,8 +260,11 @@ export const api = {
     return () => source.close();
   },
   projects: () => request<{ current_slug: string | null; projects: Project[] }>('/api/projects'),
-  createProject: (name: string) =>
-    request<Project>('/api/projects', { method: 'POST', body: JSON.stringify({ name }) }),
+  createProject: (name: string, folder?: string) =>
+    request<Project>('/api/projects', {
+      method: 'POST',
+      body: JSON.stringify(projectCreateBody(name, folder)),
+    }),
   selectProject: (slug: string) =>
     request<Project>(`/api/projects/${encodeURIComponent(slug)}/select`, { method: 'POST' }),
   renameProject: (slug: string, name: string) =>
@@ -343,17 +344,6 @@ export const api = {
     if (opts.limit) params.set('limit', String(opts.limit));
     applySearchFlags(params, opts.flags);
     return request<HitsPage>(`/api/hits?${params.toString()}`, { signal: opts.signal });
-  },
-  hitParagraph(
-    rootId: string,
-    rel: string,
-    index: number,
-    q: string,
-    opts: { flags?: SearchFlags; signal?: AbortSignal } = {},
-  ) {
-    const params = new URLSearchParams({ root_id: rootId, rel, q });
-    applySearchFlags(params, opts.flags);
-    return request<HitParagraph>(`/api/hits/${index}/paragraph?${params.toString()}`, { signal: opts.signal });
   },
   async treeStream(
     q: string | undefined,

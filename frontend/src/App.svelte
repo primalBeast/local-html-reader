@@ -1,6 +1,7 @@
 <script lang="ts">
-  import { onDestroy, onMount, untrack } from 'svelte';
+  import { onMount, untrack } from 'svelte';
   import SearchField from './lib/SearchField.svelte';
+  import SearchMarkers from './lib/SearchMarkers.svelte';
   import SearchResults from './lib/SearchResults.svelte';
   import PathContextMenu from './lib/PathContextMenu.svelte';
   import ProjectContextMenu from './lib/ProjectContextMenu.svelte';
@@ -76,22 +77,23 @@
     locateHit,
     markContextFromElement,
     markIndexForRange,
-    createPeekSaver,
     openFileMatchCount,
     persistSearchPanel,
-    readPeekSettings,
     readSearchPanel,
     type ContextLength,
-    type PeekSettings,
     type FileRef,
     type HitSnippet,
   } from './lib/searchHits';
+  import { autofocusFirst } from './lib/autofocusFirst';
+  import { findCounterLabel, shouldAcceptIframeLoad } from './lib/findCounter';
+  import { documentMarkFraction } from './lib/searchMarkers';
 
   let roots = $state<Root[]>([]);
   let projects = $state<Project[]>([]);
   let currentSlug = $state<string | null>(null);
   let projectDialog = $state<'new' | 'rename' | null>(null);
   let projectNameDraft = $state('');
+  let projectFolderDraft = $state('');
   let projectsEpoch = $state(0);
   let tree = $state<TreeNode[]>([]);
   let fileCount = $state(0);
@@ -189,6 +191,7 @@
       const ended = sideIndexCtl?.endZoom(hold) ?? { anchor: null, scrollTop: null };
       commitHtmlZoomSession(anchor, ended.anchor);
     }
+    refreshHtmlMarkers();
   }
 
   /** Visible centre, excluding scrollbars. clientWidth/clientHeight are visual pixels. */
@@ -599,9 +602,10 @@
   let treeSearchInput = $state<HTMLInputElement | null>(null);
   let searchContext = $state<ContextLength>('medium');
   let searchAllHits = $state(false);
-  let searchPeekHeight = $state(160);
-  let searchPeekCollapsed = $state(false);
-  let peekDragging = $state(false);
+  let htmlListFractions = $state<number[]>([]);
+  let htmlPageFractions = $state<number[]>([]);
+  let pdfListFractions = $state<number[]>([]);
+  let pdfPageFractions = $state<number[]>([]);
   let placeHit: {
     key: string;
     index: number;
@@ -612,24 +616,6 @@
     /** 0-based index among PDF hits on `page`. Null for other files. */
     pageIndex: number | null;
   } | null = null;
-  let peekInflight = 0;
-  let peekOwn = false;
-  const peekSaver = createPeekSaver((body) => {
-    peekInflight += 1;
-    peekOwn = true;
-    const sentHeight = body.search_peek_height;
-    const sentCollapsed = body.search_peek_collapsed;
-    void api
-      .patchSettings(body)
-      .catch(() => undefined)
-      .finally(() => {
-        peekInflight = Math.max(0, peekInflight - 1);
-        if (peekInflight === 0 && searchPeekHeight === sentHeight && searchPeekCollapsed === sentCollapsed) {
-          peekOwn = false;
-        }
-      });
-  });
-  onDestroy(() => peekSaver.cancel());
 
   const SIDEBAR_DEFAULT = 320;
   const SIDEBAR_MIN = 180;
@@ -794,11 +780,6 @@
     const panel = readSearchPanel(s);
     if (panel.search_context !== searchContext) searchContext = panel.search_context;
     if (panel.search_all_hits !== searchAllHits) searchAllHits = panel.search_all_hits;
-    if (!peekDragging && !peekOwn) {
-      const peek = readPeekSettings(s);
-      if (peek.search_peek_height !== searchPeekHeight) searchPeekHeight = peek.search_peek_height;
-      if (peek.search_peek_collapsed !== searchPeekCollapsed) searchPeekCollapsed = peek.search_peek_collapsed;
-    }
     const bmEpoch = Number(s.bookmarks_epoch || 0);
     if (bmEpoch !== bookmarksEpoch) {
       const first = bookmarksEpoch < 0;
@@ -1001,9 +982,6 @@
       const panel = readSearchPanel(settings);
       searchContext = panel.search_context;
       searchAllHits = panel.search_all_hits;
-      const peek = readPeekSettings(settings);
-      searchPeekHeight = peek.search_peek_height;
-      searchPeekCollapsed = peek.search_peek_collapsed;
       projectsEpoch = Number(settings.projects_epoch || 0);
       await loadProjects();
       await refreshRoots();
@@ -1076,9 +1054,7 @@
           mtime: 0,
         });
       } else {
-        selected = null;
-        loadedKey = null;
-        openingKey = null;
+        dropOpenDocument();
       }
     } catch (err) {
       error = err instanceof Error ? err.message : String(err);
@@ -1089,10 +1065,12 @@
     const name = projectNameDraft.trim();
     if (!name) return;
     error = null;
+    const folder = projectFolderDraft.trim();
     try {
-      const proj = await api.createProject(name);
+      const proj = await api.createProject(name, folder || undefined);
       projectDialog = null;
       projectNameDraft = '';
+      projectFolderDraft = '';
       menuOpen = false;
       await selectProject(proj.slug);
     } catch (err) {
@@ -1122,11 +1100,7 @@
     try {
       await api.deleteProject(slug);
       menuOpen = false;
-      if (slug === currentSlug) {
-        selected = null;
-        loadedKey = null;
-        openingKey = null;
-      }
+      if (slug === currentSlug) dropOpenDocument();
       await loadProjects();
       await refreshRoots();
       await refreshTree();
@@ -1160,11 +1134,7 @@
     error = null;
     try {
       await api.removeRoot(id);
-      if (selected?.root_id === id) {
-        selected = null;
-        loadedKey = null;
-        openingKey = null;
-      }
+      if (selected?.root_id === id) dropOpenDocument();
       await loadProjects();
       await refreshRoots();
       await refreshTree();
@@ -1793,14 +1763,6 @@
     });
   }
 
-  function setPeek(next: PeekSettings, immediate: boolean) {
-    searchPeekHeight = next.search_peek_height;
-    searchPeekCollapsed = next.search_peek_collapsed;
-    const body = { search_peek_height: searchPeekHeight, search_peek_collapsed: searchPeekCollapsed };
-    if (immediate) peekSaver.flush(body);
-    else peekSaver.drag(body);
-  }
-
   function pdfJump(pending: NonNullable<typeof placeHit>): PdfMatchJump | null {
     if (pending.page == null || pending.pageIndex == null) return null;
     if (!(listQuery || '').trim()) return null;
@@ -1897,6 +1859,26 @@
     scheduleDocFind(true, 'list');
   }
 
+  function dropOpenDocument() {
+    selected = null;
+    loadedKey = null;
+    openingKey = null;
+    pdfListCurrent = 0;
+    pdfListTotal = 0;
+    pdfPageCurrent = 0;
+    pdfPageTotal = 0;
+    pdfListFractions = [];
+    pdfPageFractions = [];
+    htmlListFractions = [];
+    htmlPageFractions = [];
+    pageMarks = [];
+    listMarks = [];
+    listMatchCount = 0;
+    pageMatchCount = 0;
+    pageIndex = 0;
+    listIndex = 0;
+  }
+
   async function openDoc(doc: DocumentHit) {
     const key = docKey(doc);
     const same =
@@ -1925,8 +1907,15 @@
     pdfListTotal = 0;
     pdfPageCurrent = 0;
     pdfPageTotal = 0;
+    pdfListFractions = [];
+    pdfPageFractions = [];
+    htmlListFractions = [];
+    htmlPageFractions = [];
     pageQuery = '';
     pageMarks = [];
+    listMarks = [];
+    listMatchCount = 0;
+    pageMatchCount = 0;
     pageIndex = 0;
     listIndex = 0;
     onUserOpenDocument();
@@ -2069,6 +2058,34 @@
     }
   }
 
+  function markerFractionsFor(marks: HTMLElement[]): number[] {
+    if (!marks.length) return [];
+    const doc = iframeDoc();
+    const win = doc?.defaultView;
+    if (!doc || !win) return [];
+    const docH = doc.documentElement?.scrollHeight || 0;
+    const bodyH = doc.body?.scrollHeight || 0;
+    const out: number[] = [];
+    for (const mark of marks) {
+      if (!mark.isConnected) continue;
+      out.push(documentMarkFraction(mark.getBoundingClientRect().top, win.scrollY, docH, bodyH));
+    }
+    return out;
+  }
+
+  function refreshHtmlMarkers() {
+    if (!selected || isPdfHit(selected)) {
+      htmlListFractions = [];
+      htmlPageFractions = [];
+      return;
+    }
+    htmlListFractions = markerFractionsFor(listMarks);
+    htmlPageFractions = markerFractionsFor(pageMarks);
+  }
+
+  let markerList = $derived(isPdfHit(selected) ? pdfListFractions : htmlListFractions);
+  let markerPage = $derived(isPdfHit(selected) ? pdfPageFractions : htmlPageFractions);
+
   function isPdfHit(doc: DocumentHit | null): boolean {
     return Boolean(doc?.rel?.toLowerCase().endsWith('.pdf'));
   }
@@ -2162,6 +2179,7 @@
       pageIndex = 0;
       listMatchCount = 0;
       pageMatchCount = 0;
+      refreshHtmlMarkers();
       return;
     }
     let found: { list: HTMLElement[]; page: HTMLElement[] };
@@ -2199,6 +2217,7 @@
       pageIndex = 0;
       listMatchCount = 0;
       pageMatchCount = 0;
+      refreshHtmlMarkers();
       if (gen === docFindGen && placeHit && selected && docKey(selected) === placeHit.key) finishPlaceHit();
       return;
     }
@@ -2225,6 +2244,7 @@
       pageIndex = 0;
     }
     if (pendingIndex !== null) finishPlaceHit();
+    refreshHtmlMarkers();
   }
 
   function scheduleDocFind(focusList: boolean, which: 'list' | 'page' | 'both', pdfJumpTo: PdfMatchJump | null = null) {
@@ -2370,7 +2390,10 @@
   }
 
   function onIframeLoad() {
-    const readyKey = iframeEl?.dataset.readyKey;
+    const readyKey = iframeEl?.dataset.readyKey ?? null;
+    // about:blank fires load before srcdoc is ready. Ignore it so the first
+    // hit click still has placeHit when the real document arrives.
+    if (!shouldAcceptIframeLoad(selected, isPdfHit(selected), readyKey)) return;
     if (selected && !isPdfHit(selected) && readyKey && readyKey === docKey(selected)) {
       clearOpening(selected);
       const shown = iframeDoc();
@@ -2443,6 +2466,13 @@
       noteReadingScroll();
     };
     view?.addEventListener('scroll', onFrameScroll, { passive: true });
+    const onFrameResize = () => refreshHtmlMarkers();
+    view?.addEventListener('resize', onFrameResize);
+    let frameObserver: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== 'undefined') {
+      frameObserver = new ResizeObserver(onFrameResize);
+      frameObserver.observe(frame);
+    }
     const onFrameMouseDown = () => {
       selectionButton = null;
     };
@@ -2501,6 +2531,8 @@
       doc.removeEventListener('contextmenu', handler);
       doc.removeEventListener('click', onLink, true);
       view?.removeEventListener('scroll', onFrameScroll);
+      view?.removeEventListener('resize', onFrameResize);
+      frameObserver?.disconnect();
       doc.removeEventListener('mousedown', onFrameMouseDown, true);
       doc.removeEventListener('mouseup', onFrameSelectEnd, true);
       doc.removeEventListener('keyup', onFrameSelectEnd, true);
@@ -2559,7 +2591,7 @@
     }
     const marks = layer === 'list' ? listMarks : pageMarks;
     const index = layer === 'list' ? listIndex : pageIndex;
-    return marks.length ? `${index + 1} / ${marks.length}` : '0 / 0';
+    return findCounterLabel(index, marks.length);
   }
 
   function findHasHits(layer: 'list' | 'page'): boolean {
@@ -2875,6 +2907,8 @@
                   onclick={() => {
                     menuOpen = false;
                     projectNameDraft = '';
+                    projectFolderDraft = '';
+                    error = null;
                     projectDialog = 'new';
                   }}
                 >+ New project…</button>
@@ -3091,7 +3125,7 @@
           {/if}
         </div>
       </div>
-      {#if error && !folderDialog}
+      {#if error && !folderDialog && !projectDialog}
         <div class="error">{error}</div>
       {/if}
       <SearchResults
@@ -3104,10 +3138,6 @@
         wholeWord={treeWholeWord}
         context={searchContext}
         allHits={searchAllHits}
-        peekHeight={searchPeekHeight}
-        peekCollapsed={searchPeekCollapsed}
-        onPeek={setPeek}
-        onPeekDrag={(active) => (peekDragging = active)}
         {loading}
         noRoots={roots.filter((r) => r.enabled !== false).length === 0}
         {searching}
@@ -3286,6 +3316,7 @@
         </div>
         <div class="viewer-stage">
           <div class="index-line" bind:this={indexLineEl}></div>
+          <SearchMarkers list={markerList} page={markerPage} />
           {#if selected && (!isPdfHit(selected) || heldHtml)}
             {#key `${(heldHtml ?? selected).root_id}:${(heldHtml ?? selected).rel}`}
               <iframe
@@ -3311,6 +3342,11 @@
               onPageProgress={onPdfPageProgress}
               onApi={onPdfApi}
               onPdfFind={onPdfFindUpdate}
+              onMatchFractions={(info) => {
+                if (!selected || !isPdfHit(selected)) return;
+                if (info.layer === 'list') pdfListFractions = info.fractions;
+                else pdfPageFractions = info.fractions;
+              }}
               onBookmark={bookmarksReadOnly ? undefined : () => openBookmarkEditor()}
             />
           {/if}
@@ -3336,7 +3372,7 @@
     }}
     role="presentation"
   >
-    <div class="modal" role="dialog" aria-labelledby="set-root-title">
+    <div class="modal" role="dialog" aria-labelledby="set-root-title" use:autofocusFirst>
     <form
       onsubmit={(e) => {
         e.preventDefault();
@@ -3369,11 +3405,19 @@
   <div
     class="modal-backdrop"
     onclick={(e) => {
-      if (e.currentTarget === e.target) projectDialog = null;
+      if (e.currentTarget === e.target) {
+        projectDialog = null;
+        error = null;
+      }
     }}
     role="presentation"
   >
-    <div class="modal" role="dialog" aria-labelledby="project-dialog-title">
+    <div
+      class="modal"
+      role="dialog"
+      aria-labelledby="project-dialog-title"
+      use:autofocusFirst={{ select: projectDialog === 'rename' }}
+    >
       <form
         onsubmit={(e) => {
           e.preventDefault();
@@ -3382,18 +3426,39 @@
         }}
       >
         <h2 id="project-dialog-title">{projectDialog === 'rename' ? 'Rename project' : 'New project'}</h2>
-        <p>A project holds its own list of documentation folders.</p>
+        <p>
+          {projectDialog === 'rename'
+            ? 'A project holds its own list of documentation folders.'
+            : 'A project holds its own list of documentation folders. The first folder is optional.'}
+        </p>
         <input
           type="text"
           bind:value={projectNameDraft}
           placeholder="Kingfisher"
           aria-label="Project name"
+          spellcheck="false"
         />
+        {#if projectDialog === 'new'}
+          <input
+            type="text"
+            bind:value={projectFolderDraft}
+            placeholder="D:\Docs\html"
+            aria-label="First folder"
+            spellcheck="false"
+          />
+        {/if}
         {#if error}
           <div class="error">{error}</div>
         {/if}
         <div class="modal-actions">
-          <button class="btn-ghost" type="button" onclick={() => (projectDialog = null)}>Cancel</button>
+          <button
+            class="btn-ghost"
+            type="button"
+            onclick={() => {
+              projectDialog = null;
+              error = null;
+            }}
+          >Cancel</button>
           <button class="btn" type="submit" disabled={!projectNameDraft.trim()}>
             {projectDialog === 'rename' ? 'Rename' : 'Create'}
           </button>
@@ -3411,7 +3476,9 @@
     onRename={() => {
       projectActionSlug = projectMenu?.slug || null;
       projectNameDraft = projectMenu?.name || '';
+      projectFolderDraft = '';
       projectMenu = null;
+      error = null;
       projectDialog = 'rename';
     }}
     onDelete={() => {

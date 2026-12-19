@@ -22,8 +22,6 @@ from lhr.extract import (
     clip_context,
     display_match,
     extract_search_text,
-    paragraph_mode,
-    paragraph_span,
     pdf_hit_places,
 )
 from lhr.paths import PathEscapeError, resolve_under_root
@@ -268,49 +266,6 @@ def list_hits(
             )
         )
     return {"total": len(spans), "hits": hits, "capped": capped}
-
-
-@router.get("/api/hits/{index}/paragraph")
-def hit_paragraph(
-    index: int,
-    root_id: str = Query(),
-    rel: str = Query(),
-    q: str = Query(default=""),
-    use_regex: bool = Query(default=False),
-    match_case: bool = Query(default=False),
-    whole_word: bool = Query(default=False),
-    project: str | None = Query(default=None),
-) -> dict:
-    """The line or paragraph around hit ``index``. 404 when ``index`` is past the end."""
-    root, path = _open_document(root_id, rel, project)
-    pat = _compile_query(q, use_regex, match_case, whole_word)
-    if pat is None or index < 0:
-        raise HTTPException(status_code=404, detail="hit not found")
-    text = _indexed_text(path, root)
-    corpus, spans, _capped = cached_query_spans(
-        path,
-        text,
-        pat,
-        q,
-        use_regex=use_regex,
-        match_case=match_case,
-        whole_word=whole_word,
-    )
-    if index >= len(spans):
-        raise HTTPException(status_code=404, detail="hit not found")
-    start, end = spans[index]
-    paragraph, match_start, match_end = paragraph_span(
-        corpus, start, end, mode=paragraph_mode(path)
-    )
-    body: dict = {"index": index}
-    if path.suffix.lower() in PDF_SUFFIXES:
-        page, page_index = pdf_hit_places(corpus, spans[: index + 1])[index]
-        body["page"] = page
-        body["page_index"] = page_index
-    body["paragraph"] = paragraph
-    body["match_start"] = match_start
-    body["match_end"] = match_end
-    return body
 
 
 class LaunchBody(BaseModel):

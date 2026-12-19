@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { api, type HelpDocument } from './api';
+  import { autofocusFirst } from './autofocusFirst';
 
   let { onClose }: { onClose: () => void } = $props();
   let doc = $state<HelpDocument | null>(null);
@@ -25,7 +26,7 @@
   }}
   role="presentation"
 >
-  <div class="modal help-modal" role="dialog" aria-labelledby="help-title" aria-modal="true">
+  <div class="modal help-modal" role="dialog" aria-labelledby="help-title" aria-modal="true" use:autofocusFirst>
     <div class="help-head">
       <h2 id="help-title">Formats and limits</h2>
       <button class="btn-ghost btn-small" type="button" onclick={onClose}>Close</button>

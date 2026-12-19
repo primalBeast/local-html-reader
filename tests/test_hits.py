@@ -15,7 +15,6 @@ from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
 
 from lhr.extract import (
     MATCH_PREVIEW_CHARS,
-    PARAGRAPH_CHARS,
     _SPAN_CACHE_MAX,
     _pdf_text_pdfium,
     _pdf_text_pypdf,
@@ -281,76 +280,6 @@ def test_limit_is_clamped_at_200_and_offset_pages(client: TestClient, tmp_path: 
     assert client.get("/api/hits", params={**params, "context": "huge"}).status_code == 400
 
 
-def test_paragraph_around_hit(client: TestClient, tmp_path: Path) -> None:
-    folder = tmp_path / "docs"
-    folder.mkdir()
-    (folder / "para.txt").write_text(
-        "intro stays out\n\nthe TARGET word sits here\n\noutro stays out\n",
-        encoding="utf-8",
-    )
-    (folder / "lines.txt").write_text("alpha TARGET\nstill alpha\n\nbeta\n", encoding="utf-8")
-    (folder / "feed.txt").write_text("page one TARGET\fpage two\n", encoding="utf-8")
-    (folder / "blocks.html").write_text("<p>alpha TARGET</p><p>beta</p>", encoding="utf-8")
-    pad = "w" * 3000
-    (folder / "wide.txt").write_text(pad + "HIT" + pad + "\n", encoding="utf-8")
-    root_id = _add_root(client, folder)
-
-    response = client.get(
-        "/api/hits/0/paragraph",
-        params={"root_id": root_id, "rel": "para.txt", "q": "TARGET"},
-    )
-    assert response.status_code == 200, response.text
-    body = response.json()
-    assert body["index"] == 0
-    assert "page" not in body
-    assert body["paragraph"] == "the TARGET word sits here"
-    assert body["paragraph"][body["match_start"] : body["match_end"]] == "TARGET"
-    assert "intro" not in body["paragraph"]
-    assert "outro" not in body["paragraph"]
-
-    lines = client.get(
-        "/api/hits/0/paragraph",
-        params={"root_id": root_id, "rel": "lines.txt", "q": "TARGET"},
-    )
-    assert lines.status_code == 200, lines.text
-    assert lines.json()["paragraph"] == "alpha TARGET\nstill alpha"
-    feed = client.get(
-        "/api/hits/0/paragraph",
-        params={"root_id": root_id, "rel": "feed.txt", "q": "TARGET"},
-    )
-    assert feed.json()["paragraph"] == "page one TARGET"
-    assert "page" not in feed.json()
-    blocks = client.get(
-        "/api/hits/0/paragraph",
-        params={"root_id": root_id, "rel": "blocks.html", "q": "TARGET"},
-    )
-    assert blocks.status_code == 200, blocks.text
-    assert blocks.json()["paragraph"].strip() == "alpha TARGET"
-    assert "beta" not in blocks.json()["paragraph"]
-
-    missing = client.get(
-        "/api/hits/1/paragraph",
-        params={"root_id": root_id, "rel": "para.txt", "q": "TARGET"},
-    )
-    assert missing.status_code == 404
-    negative = client.get(
-        "/api/hits/-1/paragraph",
-        params={"root_id": root_id, "rel": "para.txt", "q": "TARGET"},
-    )
-    assert negative.status_code == 404
-
-    wide = client.get(
-        "/api/hits/0/paragraph",
-        params={"root_id": root_id, "rel": "wide.txt", "q": "HIT"},
-    )
-    assert wide.status_code == 200, wide.text
-    paragraph = wide.json()
-    assert len(paragraph["paragraph"]) <= PARAGRAPH_CHARS
-    assert len(paragraph["paragraph"]) == PARAGRAPH_CHARS
-    start, end = paragraph["match_start"], paragraph["match_end"]
-    assert paragraph["paragraph"][start:end] == "HIT"
-
-
 def test_pdf_hit_pages_and_other_formats_omit_page(client: TestClient, tmp_path: Path) -> None:
     folder = tmp_path / "docs"
     folder.mkdir()
@@ -371,13 +300,6 @@ def test_pdf_hit_pages_and_other_formats_omit_page(client: TestClient, tmp_path:
         assert hit["match"] == token
         assert hit["page_index"] == 0
         assert set(hit) == {"index", "before", "match", "after", "page", "page_index"}
-        paragraph = client.get("/api/hits/0/paragraph", params=params)
-        assert paragraph.status_code == 200, paragraph.text
-        para = paragraph.json()
-        assert para["page"] == page
-        assert para["page_index"] == 0
-        assert para["paragraph"][para["match_start"] : para["match_end"]] == token
-        assert set(para) == {"index", "page", "page_index", "paragraph", "match_start", "match_end"}
 
     word = client.get(
         "/api/hits",
@@ -388,14 +310,6 @@ def test_pdf_hit_pages_and_other_formats_omit_page(client: TestClient, tmp_path:
     assert hit["match"] == "DOCXUNIQUETOKEN"
     assert "page" not in hit
     assert "page_index" not in hit
-    paragraph = client.get(
-        "/api/hits/0/paragraph",
-        params={"root_id": root_id, "rel": "brief.docx", "q": "DOCXUNIQUETOKEN"},
-    )
-    assert paragraph.status_code == 200, paragraph.text
-    assert "page" not in paragraph.json()
-    assert "page_index" not in paragraph.json()
-    assert "DOCXUNIQUETOKEN" in paragraph.json()["paragraph"]
 
 
 def test_pdf_page_index_counts_hits_on_the_same_page(client: TestClient, tmp_path: Path) -> None:
@@ -422,13 +336,6 @@ def test_pdf_page_index_counts_hits_on_the_same_page(client: TestClient, tmp_pat
         (1, 2, "WORD"),
         (2, 0, "WORD"),
     ]
-    for index, page, page_index in ((2, 1, 2), (3, 2, 0)):
-        paragraph = client.get(f"/api/hits/{index}/paragraph", params=params)
-        assert paragraph.status_code == 200, paragraph.text
-        para = paragraph.json()
-        assert para["page"] == page
-        assert para["page_index"] == page_index
-        assert para["paragraph"][para["match_start"] : para["match_end"]] == "WORD"
     text = client.get(
         "/api/hits",
         params={"root_id": root_id, "rel": "note.txt", "q": "WORD"},
@@ -447,7 +354,6 @@ def test_bad_regex_and_sandbox(client: TestClient, tmp_path: Path) -> None:
     root_id = _add_root(client, folder)
     params = {"root_id": root_id, "rel": "note.txt", "q": "[", "use_regex": True}
     assert client.get("/api/hits", params=params).status_code == 400
-    assert client.get("/api/hits/0/paragraph", params=params).status_code == 400
     literal = client.get(
         "/api/hits",
         params={"root_id": root_id, "rel": "note.txt", "q": "("},
@@ -505,65 +411,7 @@ def test_hits_use_cached_text(client: TestClient, tmp_path: Path) -> None:
     assert client.get("/api/hits", params=params).json()["total"] == 0
 
 
-def _paragraph(client: TestClient, root_id: str, rel: str, **params) -> dict:
-    response = client.get(
-        "/api/hits/0/paragraph",
-        params={"root_id": root_id, "rel": rel, **params},
-    )
-    assert response.status_code == 200, response.text
-    return response.json()
-
-
-def test_wrapped_paragraphs_come_back_whole(client: TestClient, tmp_path: Path) -> None:
-    folder = tmp_path / "docs"
-    folder.mkdir()
-    (folder / "wrap.html").write_text(
-        "<p>the quick\nbrown fox jumps</p><p>other stays out</p>",
-        encoding="utf-8",
-    )
-    (folder / "wrap.md").write_text(
-        "the quick\nbrown fox jumps\n\nother stays out\n",
-        encoding="utf-8",
-    )
-    (folder / "wrap.pdf").write_bytes(
-        _pdf_streams(
-            [
-                b"BT /F1 12 Tf 20 140 Td (line one TARGET) Tj 0 -16 Td (line two stays) Tj ET",
-                b"BT /F1 12 Tf 20 80 Td (OTHERPAGE) Tj ET",
-            ]
-        )
-    )
-    # One long blank-line paragraph falls back to about three lines on each side.
-    lines = [f"L{i:02d}-" + ("w" * 190) for i in range(30)]
-    lines[15] = "L15-" + ("w" * 80) + " HIT " + ("w" * 105)
-    (folder / "wide.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
-    assert len("\n".join(lines)) > PARAGRAPH_CHARS
-    root_id = _add_root(client, folder)
-
-    html = _paragraph(client, root_id, "wrap.html", q="fox")
-    assert html["paragraph"].strip() == "the quick brown fox jumps"
-    assert "other" not in html["paragraph"]
-    assert html["paragraph"][html["match_start"] : html["match_end"]] == "fox"
-
-    markdown = _paragraph(client, root_id, "wrap.md", q="fox")
-    assert markdown["paragraph"] == "the quick\nbrown fox jumps"
-    assert "other" not in markdown["paragraph"]
-
-    pdf = _paragraph(client, root_id, "wrap.pdf", q="TARGET")
-    assert "line one TARGET" in pdf["paragraph"]
-    assert "line two stays" in pdf["paragraph"]
-    assert "OTHERPAGE" not in pdf["paragraph"]
-    assert pdf["page"] == 1
-
-    wide = _paragraph(client, root_id, "wide.txt", q="HIT")
-    assert wide["paragraph"] == "\n".join(lines[12:19])
-    assert "HIT" in wide["paragraph"]
-    assert lines[11] not in wide["paragraph"]
-    assert lines[19] not in wide["paragraph"]
-    assert len(wide["paragraph"]) <= PARAGRAPH_CHARS
-
-
-def test_br_blank_line_splits_an_html_paragraph(client: TestClient, tmp_path: Path) -> None:
+def test_br_blank_line_splits_an_html_paragraph() -> None:
     together = html_visible_text("<p>keep TARGET<br>this together</p><p>other</p>")
     assert "\n\n" not in together.split("other")[0]
     assert "\u2028" in together
@@ -574,27 +422,6 @@ def test_br_blank_line_splits_an_html_paragraph(client: TestClient, tmp_path: Pa
     assert html_visible_text("<p>the quick brown\n<em> fox</em></p>").strip() == "the quick brown fox"
     pre = html_visible_text("<pre>a\n  b  c</pre>")
     assert "a\n  b  c" in pre
-
-    folder = tmp_path / "docs"
-    folder.mkdir()
-    (folder / "soft.html").write_text(
-        "<p>keep TARGET<br>this together</p><p>other</p>",
-        encoding="utf-8",
-    )
-    (folder / "blank.html").write_text(
-        "<p>before<br><br>TARGET after</p>",
-        encoding="utf-8",
-    )
-    root_id = _add_root(client, folder)
-
-    soft = _paragraph(client, root_id, "soft.html", q="TARGET")
-    assert "keep TARGET" in soft["paragraph"]
-    assert "this together" in soft["paragraph"]
-    assert "other" not in soft["paragraph"]
-
-    split = _paragraph(client, root_id, "blank.html", q="TARGET")
-    assert split["paragraph"].strip() == "TARGET after"
-    assert "before" not in split["paragraph"]
 
 
 def test_failed_pdf_page_does_not_shift_later_pages(
@@ -687,8 +514,9 @@ def test_hit_span_cache_reuses_until_the_file_changes(
     assert first.status_code == 200, first.text
     assert first.json()["total"] == 1
     assert calls["n"] == 1
-    paragraph = _paragraph(client, root_id, "note.txt", **params)
-    assert paragraph["paragraph"].strip() == "alpha TARGET beta"
+    second = _hits(client, root_id, "note.txt", **params)
+    assert second.status_code == 200, second.text
+    assert second.json()["hits"][0]["match"] == "TARGET"
     assert calls["n"] == 1
 
     st = path.stat()

@@ -4,7 +4,8 @@
   import { copyImageToClipboard, copyToClipboard, selectedTextIn, wordAtPoint } from './wordAtPoint';
   import type { EventBus, PDFFindController, PDFLinkService, PDFViewer } from 'pdfjs-dist/web/pdf_viewer.mjs';
   import type { PDFDocumentProxy } from 'pdfjs-dist';
-  import { pdfFindSettled, pdfMatchTarget, pdfPageMatchesReady, type PdfFindProgress } from './pdfMatch';
+  import { pdfFindSettled, pdfMatchTarget, pdfPageMatchesReady, pdfReportedCounts, type PdfFindProgress } from './pdfMatch';
+  import { matchCharOffset, pdfMatchYFraction } from './searchMarkers';
   import { indexMarkY } from './sideIndex';
   import { buildToc, destTop, topFraction, readingKeyFromPages, type OutlineNode, type TocRow } from './pdfOutline';
   import {
@@ -47,6 +48,7 @@
     onPageProgress,
     onApi,
     onPdfFind,
+    onMatchFractions,
     onBookmark,
   }: {
     src: string;
@@ -64,6 +66,8 @@
     onPageProgress?: (loaded: number, total: number, src: string) => void;
     onApi?: (api: PdfFindApi) => void;
     onPdfFind?: (info: { layer: PdfFindLayer; current: number; total: number; pending: boolean }) => void;
+    /** Normalized Y fractions (0..1) for the scrollbar ticks of one find layer. */
+    onMatchFractions?: (info: { layer: PdfFindLayer; fractions: number[] }) => void;
     /** Adds “Bookmark this” to the right-click menu. */
     onBookmark?: () => void;
   } = $props();
@@ -432,9 +436,80 @@
       armed: boolean;
       started: boolean;
     } | null = null;
+    /** selectMatch owns the highlight until the next search, again, or clear. */
+    let selectionOwned = false;
+    type PdfMarkerHit = { pageIdx: number; charOffset: number; textLength: number };
+    const markerHits = new Map<PdfFindLayer, PdfMarkerHit[]>();
 
     function report(layer: PdfFindLayer, current: number, total: number, pending: boolean) {
       onPdfFind?.({ layer, current, total, pending });
+    }
+
+    function snapshotMarkerHits(): PdfMarkerHit[] {
+      const finder = findController as (PDFFindController & { _pageContents?: string[] }) | null;
+      const pages = finder?.pageMatches;
+      if (!pages) return [];
+      const contents = finder?._pageContents;
+      const hits: PdfMarkerHit[] = [];
+      for (let pageIdx = 0; pageIdx < pages.length; pageIdx += 1) {
+        const matches = pages[pageIdx];
+        if (!Array.isArray(matches)) continue;
+        const textLength = contents?.[pageIdx]?.length || 0;
+        for (const match of matches) {
+          hits.push({ pageIdx, charOffset: matchCharOffset(match), textLength });
+        }
+      }
+      return hits;
+    }
+
+    function layoutMarkerLayer(layer: PdfFindLayer): number[] {
+      const hits = markerHits.get(layer);
+      if (!hits?.length) return [];
+      const pageCount = (linkService as { pagesCount?: number } | null)?.pagesCount || 0;
+      const numPages = Math.max(
+        pageCount,
+        hits.reduce((max, hit) => Math.max(max, hit.pageIdx + 1), 0),
+      );
+      const root = scroller;
+      const scrollHeight = root?.scrollHeight || 0;
+      return hits.map((hit) => {
+        let pageTop: number | null = null;
+        let pageHeight: number | null = null;
+        if (root) {
+          const pageEl = root.querySelector(`.page[data-page-number="${hit.pageIdx + 1}"]`);
+          if (pageEl instanceof HTMLElement) {
+            const rect = pageEl.getBoundingClientRect();
+            if (rect.height > 0) {
+              const host = root.getBoundingClientRect();
+              pageTop = rect.top - host.top + root.scrollTop;
+              pageHeight = rect.height;
+            }
+          }
+        }
+        return pdfMatchYFraction({
+          pageTop,
+          pageHeight,
+          charOffset: hit.charOffset,
+          textLength: hit.textLength,
+          scrollHeight,
+          pageIdx: hit.pageIdx,
+          numPages,
+        });
+      });
+    }
+
+    function publishMarkerLayer(layer: PdfFindLayer) {
+      onMatchFractions?.({ layer, fractions: layoutMarkerLayer(layer) });
+    }
+
+    function publishMarkerLayers() {
+      publishMarkerLayer('list');
+      publishMarkerLayer('page');
+    }
+
+    function clearMarkerLayer(layer: PdfFindLayer) {
+      markerHits.delete(layer);
+      publishMarkerLayer(layer);
     }
 
     function runFind(layer: PdfFindLayer, previous: boolean, fresh: boolean) {
@@ -548,11 +623,16 @@
       }
       bus.dispatch('updatetextlayermatches', { source: finder, pageIndex: target.pageIdx });
       const pages = finder.pageMatches ?? [];
-      let current = 0;
-      for (let i = 0; i < target.pageIdx; i += 1) current += pages[i]?.length || 0;
-      current += target.matchIdx + 1;
-      const total = nav._matchesCountTotal || current;
-      report(layer, current, Math.max(total, current), false);
+      selectionOwned = true;
+      const counts = pdfReportedCounts({
+        eventCurrent: 0,
+        eventTotal: 0,
+        selected: target,
+        pageMatches: pages,
+        matchesCountTotal: nav._matchesCountTotal,
+        preferSelected: true,
+      });
+      report(layer, counts.current, counts.total, false);
       revealSelectedHit(page);
       return true;
     }
@@ -617,6 +697,8 @@
         }
         follow = jumpOf(jump, layer, gen);
         saved.set(layer, { query: text, flags });
+        selectionOwned = false;
+        clearMarkerLayer(layer);
         whenReady(() => {
           if (gen !== findGen) return;
           controlPending = true;
@@ -627,12 +709,15 @@
       again(layer, previous) {
         if (!saved.get(layer)) return;
         follow = null;
+        selectionOwned = false;
         goToken += 1;
         whenReady(() => runFind(layer, previous, activeLayer !== layer));
       },
       clear(layer) {
         saved.delete(layer);
         if (follow?.layer === layer) follow = null;
+        selectionOwned = false;
+        clearMarkerLayer(layer);
         goToken += 1;
         whenReady(() => {
           if (activeLayer === layer) {
@@ -648,6 +733,7 @@
       },
       goToMatch(layer, page, pageIndex) {
         follow = null;
+        selectionOwned = false;
         watchMatch(layer, page, pageIndex, findGen);
       },
     };
@@ -659,11 +745,26 @@
     ) {
       const layer = activeLayer;
       if (!layer || !evt.matchesCount) return;
-      const current = evt.matchesCount.current || 0;
-      const total = evt.matchesCount.total || 0;
       const pending = fromControl ? evt.state === FindStatePending : controlPending;
       if (fromControl) controlPending = pending;
-      report(layer, current, total, pending);
+      const finder = findController as (PDFFindController & {
+        _selected?: { pageIdx: number; matchIdx: number };
+        _matchesCountTotal?: number;
+      }) | null;
+      const followActive = Boolean(follow && follow.layer === layer);
+      const counts = pdfReportedCounts({
+        eventCurrent: evt.matchesCount.current || 0,
+        eventTotal: evt.matchesCount.total || 0,
+        selected: finder?._selected ?? null,
+        pageMatches: finder?.pageMatches,
+        matchesCountTotal: finder?._matchesCountTotal,
+        preferSelected: selectionOwned || followActive,
+      });
+      report(layer, counts.current, counts.total, pending);
+      if (!pending) {
+        markerHits.set(layer, snapshotMarkerHits());
+        publishMarkerLayer(layer);
+      }
       if (layer === follow?.layer) maybeFollow(pending);
     }
 
@@ -717,6 +818,7 @@
       bus.on('scalechanging', (evt: { scale?: number }) => {
         placeTocLine();
         if (typeof evt?.scale === 'number') reportScale(evt.scale);
+        publishMarkerLayers();
       });
       FindStatePending = viewer.FindState.PENDING;
       eventBus = bus;
@@ -831,6 +933,9 @@
       activeLayer = null;
       findLayer = null;
       follow = null;
+      selectionOwned = false;
+      markerHits.clear();
+      publishMarkerLayers();
       findGen += 1;
       goToken += 1;
       setToc([]);
@@ -897,6 +1002,11 @@
     if (frame) frame.addEventListener('wheel', onWheel, { passive: false });
     const onPdfScroll = () => placeTocLine();
     scroller?.addEventListener('scroll', onPdfScroll, { passive: true });
+    let markerObserver: ResizeObserver | null = null;
+    if (scroller && typeof ResizeObserver !== 'undefined') {
+      markerObserver = new ResizeObserver(() => publishMarkerLayers());
+      markerObserver.observe(scroller);
+    }
     viewerReady = true;
 
     return () => {
@@ -908,6 +1018,7 @@
       pdfScaleLive = false;
       frame?.removeEventListener('wheel', onWheel);
       scroller?.removeEventListener('scroll', onPdfScroll);
+      markerObserver?.disconnect();
       try {
         pdfViewer?.cleanup();
       } catch {

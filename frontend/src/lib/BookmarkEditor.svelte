@@ -1,6 +1,6 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
   import { parseTags } from './bookmarksApi';
+  import { autofocusFirst } from './autofocusFirst';
 
   let {
     title,
@@ -37,7 +37,6 @@
   let tags = $state<string[]>([...initialTags]);
   let tagDraft = $state('');
   let saving = $state(false);
-  let labelEl = $state<HTMLInputElement | null>(null);
 
   const unused = $derived(
     suggestions.filter((s) => !tags.some((t) => t.toLowerCase() === s.toLowerCase())),
@@ -71,9 +70,6 @@
     }
   }
 
-  onMount(() => {
-    queueMicrotask(() => labelEl?.focus());
-  });
 </script>
 
 <div
@@ -86,7 +82,7 @@
     if (e.key === 'Escape') onCancel();
   }}
 >
-  <div class="modal bookmark-editor" role="dialog" aria-labelledby="bookmark-editor-title">
+  <div class="modal bookmark-editor" role="dialog" aria-labelledby="bookmark-editor-title" use:autofocusFirst>
     <form onsubmit={save}>
       <h2 id="bookmark-editor-title">{title}</h2>
       {#if quote}
@@ -94,7 +90,7 @@
       {/if}
       <label class="bookmark-field">
         <span>Label</span>
-        <input type="text" bind:value={label} bind:this={labelEl} maxlength="200" placeholder="Name this bookmark" />
+        <input type="text" bind:value={label} maxlength="200" placeholder="Name this bookmark" />
       </label>
       <label class="bookmark-field">
         <span>Note</span>

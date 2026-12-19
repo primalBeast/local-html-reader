@@ -58,6 +58,53 @@ export function pdfPageMatchesReady(progress: PdfFindProgress, page: number): bo
   return Array.isArray(progress.pageMatches?.[pageIdx]);
 }
 
+export function sumPageMatches(
+  pageMatches: ReadonlyArray<readonly unknown[] | undefined> | null | undefined,
+): number {
+  if (!pageMatches) return 0;
+  let total = 0;
+  for (const page of pageMatches) total += page?.length || 0;
+  return total;
+}
+
+/** 1-based position of `selected` in document order. 0 when the selection is not a real match. */
+export function matchOrdinal(
+  pageMatches: ReadonlyArray<readonly unknown[] | undefined> | null | undefined,
+  selected: { pageIdx: number; matchIdx: number } | null | undefined,
+): number {
+  if (!pageMatches || !selected) return 0;
+  const { pageIdx, matchIdx } = selected;
+  if (!Number.isInteger(pageIdx) || pageIdx < 0) return 0;
+  if (!Number.isInteger(matchIdx) || matchIdx < 0) return 0;
+  let current = 0;
+  for (let i = 0; i < pageIdx; i += 1) current += pageMatches[i]?.length || 0;
+  return current + matchIdx + 1;
+}
+
+/**
+ * Counter for one find event.
+ * After selectMatch, or while a hit follow is active, `matchesCount.current` can
+ * arrive late as 1. The selected match and `pageMatches` are the position to show.
+ * `total` is at least the controller total and the matches already listed.
+ */
+export function pdfReportedCounts(input: {
+  eventCurrent: number;
+  eventTotal: number;
+  selected: { pageIdx: number; matchIdx: number } | null | undefined;
+  pageMatches: ReadonlyArray<readonly unknown[] | undefined> | null | undefined;
+  matchesCountTotal?: number;
+  preferSelected: boolean;
+}): { current: number; total: number } {
+  const eventCurrent = input.eventCurrent || 0;
+  const eventTotal = input.eventTotal || 0;
+  if (!input.preferSelected) return { current: eventCurrent, total: eventTotal };
+  const summed = sumPageMatches(input.pageMatches);
+  const fromSelected = matchOrdinal(input.pageMatches, input.selected);
+  const current = fromSelected > 0 ? fromSelected : eventCurrent;
+  const total = Math.max(input.matchesCountTotal || 0, summed, current);
+  return { current, total };
+}
+
 /** True when every page has a match list and nothing is still queued. */
 export function pdfFindSettled(progress: PdfFindProgress): boolean {
   if (progress.dirty) return false;

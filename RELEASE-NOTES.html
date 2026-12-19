@@ -113,6 +113,21 @@
 
       <article>
         <div class="row">
+          <h2>Search markers, counters, dialogs</h2>
+          <span class="chip">search-markers</span>
+          <span class="date">2026-12-19</span>
+        </div>
+        <ul>
+          <li><strong>Scrollbar markers.</strong> The right pane draws a thin overlay on the scrollbar edge. Orange ticks mark left-pane search hits and blue ticks mark Find in page hits, for HTML and PDF. When both searches have hits, the ticks sit in two lanes so they do not cover each other. Clearing the search, switching documents, or getting no matches removes the ticks. The overlay does not take mouse clicks, so the scrollbar still drags and jumps as before.</li>
+          <li><strong>First hit count.</strong> Opening a file from a left-pane hit shows the right counter as x/n for that hit on the first try. The blank document the viewer loads before the real page no longer clears the click, and switching files no longer flashes the previous file’s count. A PDF hit uses the match that was selected, including when a late update reports match 1.</li>
+          <li><strong>Peek is gone.</strong> The paragraph preview at the bottom of the results pane, its resize handle, and its saved height are removed. Hit lines, context length, and All hits stay.</li>
+          <li><strong>Dialog focus.</strong> Add folder, New project, Rename project, and the bookmark editor put the cursor in the first text field when they open. Rename selects the current name so typing replaces it.</li>
+          <li><strong>First folder.</strong> New project has an optional folder path under the name. A valid folder is added and indexed with the project. A missing path, a relative path, or a file is rejected and no empty project is left behind.</li>
+        </ul>
+      </article>
+
+      <article>
+        <div class="row">
           <h2>Search hits: show more, wider lines</h2>
           <span class="chip">search-panel</span>
           <span class="date">2026-12-12</span>
@@ -149,11 +164,10 @@
           <li><strong>Hit lines.</strong> Each matching file has an expand arrow that lists hits on one line: the words before, the highlighted match, and the words after. PDF hits show the page number.</li>
           <li><strong>200 hits per file.</strong> The tree and All hits show the first 200 hits in a file, then a note that says how many remain (with a plus when the count itself is capped). Clicking that note, or pressing Enter on it, opens the file. Arrow keys skip the note.</li>
           <li><strong>All hits.</strong> A checkbox above the results switches to one flat list, grouped under file headings. About 50 files load as you scroll, and only the rows on screen are drawn.</li>
-          <li><strong>Peek.</strong> The bottom of the results shows the selected hit’s paragraph, with the term highlighted. Drag the handle to resize it, or collapse it. Up and Down move through hits and into the next file. Enter opens that hit. Escape returns to the search box.</li>
           <li><strong>Open at the hit.</strong> The document find runs with the same options and scrolls to that match. If the surrounding words do not agree, the bookmark quote lookup finds the place. A PDF hit highlights that match and scrolls it into view, including when the PDF is already open.</li>
-          <li><strong>Context length</strong> (short, medium, or long), the All hits checkbox, and the peek’s height and collapsed state are saved with the app settings on this machine.</li>
+          <li><strong>Context length</strong> (short, medium, or long) and the All hits checkbox are saved with the app settings on this machine.</li>
           <li><strong>Layout.</strong> The match count sits to the left of each file’s arrow, in a fixed column so the arrows line up. Expanded hits start just to the right of that arrow. Expand all and Collapse all are icon buttons on the context row; Expand all loads a few files at a time and stops if you collapse or change the search.</li>
-          <li><strong>Wrapped lines.</strong> A paragraph that breaks across lines in HTML, Markdown, or a PDF stays one paragraph in the peek. Two breaks (<code>&lt;br&gt;&lt;br&gt;</code> or a blank line) start a new one. When a file has more matches than the list can show, the count has a plus. A PDF page break no longer shows up as a stray symbol.</li>
+          <li><strong>Wrapped lines.</strong> A phrase that breaks across lines in HTML still matches as one phrase. When a file has more matches than the list can show, the count has a plus. A PDF page break no longer shows up as a stray symbol.</li>
           <li><strong>PDF search no longer crashes the app.</strong> Searching several PDFs at once could stop the server; PDF text is now read one file at a time.</li>
         </ul>
       </article>

@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import { findQuote } from './anchor';
 import type { TreeNode } from './api';
 import {
@@ -19,7 +19,6 @@ import {
   queryTransition,
   rowBeforeChars,
   showMoreFor,
-  createPeekSaver,
   EXPAND_ALL_CONCURRENCY,
   collapseAllState,
   expandAllState,
@@ -42,9 +41,7 @@ import {
   isHitFocusTarget,
   locateHit,
   nextFileCount,
-  persistPeekSettings,
   persistSearchPanel,
-  readPeekSettings,
   readSearchPanel,
   rowIndexForHit,
   stepHit,
@@ -291,13 +288,10 @@ describe('hit keys', () => {
     expect(hitKeyAction('a')).toBe('ignore');
   });
 
-  it('handles keys only when focus is in the hit list or peek body', () => {
+  it('handles keys only when focus is in the hit list', () => {
     expect(isHitFocusTarget(closestStub('hit-row'))).toBe(true);
     expect(isHitFocusTarget(closestStub('hit-list'))).toBe(true);
     expect(isHitFocusTarget(closestStub('hits-more'))).toBe(true);
-    expect(isHitFocusTarget(closestStub('peek-body'))).toBe(true);
-    expect(isHitFocusTarget(closestStub('peek-collapse'))).toBe(false);
-    expect(isHitFocusTarget(closestStub('peek-resize'))).toBe(false);
     expect(isHitFocusTarget(closestStub('hits-toggle'))).toBe(false);
     expect(isHitFocusTarget(closestStub('tree-row'))).toBe(false);
     expect(isHitFocusTarget(null)).toBe(false);
@@ -673,61 +667,8 @@ describe('openFileMatchCount', () => {
   });
 });
 
-describe('peek settings', () => {
-  afterEach(() => {
-    vi.useRealTimers();
-  });
-
-  it('reads and clamps the server peek settings', () => {
-    expect(readPeekSettings(null)).toEqual({ search_peek_height: 160, search_peek_collapsed: false });
-    expect(readPeekSettings({ search_peek_height: 10, search_peek_collapsed: 'yes' })).toEqual({
-      search_peek_height: 72,
-      search_peek_collapsed: false,
-    });
-    expect(readPeekSettings({ search_peek_height: 200, search_peek_collapsed: true })).toEqual({
-      search_peek_height: 200,
-      search_peek_collapsed: true,
-    });
-  });
-
-  it('saves peek height and collapsed on the server, not localStorage', () => {
-    const saved: unknown[] = [];
-    const local: string[] = [];
-    persistPeekSettings(
-      { search_peek_height: 9999, search_peek_collapsed: true },
-      (body) => saved.push(body),
-      { setItem: (key) => local.push(key) },
-    );
-    expect(saved).toEqual([{ search_peek_height: 420, search_peek_collapsed: true }]);
-    const body = saved[0] as Record<string, unknown>;
-    expect(body).not.toHaveProperty('projects_epoch');
-    expect(body).not.toHaveProperty('bookmarks_epoch');
-    expect(local).toEqual([]);
-  });
-
-  it('debounces drag saves and flushes on pointerup', () => {
-    vi.useFakeTimers();
-    const saved: unknown[] = [];
-    const saver = createPeekSaver((body) => saved.push(body), 300);
-    saver.drag({ search_peek_height: 180, search_peek_collapsed: false });
-    saver.drag({ search_peek_height: 200, search_peek_collapsed: false });
-    vi.advanceTimersByTime(299);
-    expect(saved).toEqual([]);
-    vi.advanceTimersByTime(1);
-    expect(saved).toEqual([{ search_peek_height: 200, search_peek_collapsed: false }]);
-    saver.drag({ search_peek_height: 220, search_peek_collapsed: false });
-    saver.flush({ search_peek_height: 240, search_peek_collapsed: true });
-    expect(saved).toEqual([
-      { search_peek_height: 200, search_peek_collapsed: false },
-      { search_peek_height: 240, search_peek_collapsed: true },
-    ]);
-    vi.advanceTimersByTime(300);
-    expect(saved).toHaveLength(2);
-  });
-});
-
 describe('displayHitText', () => {
-  it('shows a PDF form feed as a line break in the peek and strips it on one line', () => {
+  it('shows a PDF form feed as a line break when multiline and strips it on one line', () => {
     expect(displayHitText('tail\fHEAD', true)).toBe('tail\nHEAD');
     expect(displayHitText('\fHEAD of the page', true)).toBe('\nHEAD of the page');
     expect(displayHitText('tail\fHEAD', false)).toBe('tail HEAD');

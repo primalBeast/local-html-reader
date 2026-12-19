@@ -12,6 +12,8 @@ router = APIRouter(prefix="/api/projects", tags=["projects"])
 
 class ProjectCreate(BaseModel):
     name: str = Field(min_length=1)
+    # Optional first folder. Same field name as FolderCreate. Empty means none.
+    path: str | None = None
 
 
 class ProjectPatch(BaseModel):
@@ -34,7 +36,7 @@ def list_projects() -> dict[str, Any]:
 @router.post("", status_code=201)
 def create_project(body: ProjectCreate) -> dict[str, Any]:
     try:
-        return projects.create_project(body.name)
+        return projects.create_project(body.name, body.path)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except OSError as exc:
