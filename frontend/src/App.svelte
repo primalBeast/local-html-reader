@@ -90,6 +90,7 @@
     emptyScrollbarMetrics,
     htmlMarkFraction,
     scrollbarMetrics,
+    zoomedScrollbarSize,
     type ScrollbarMetrics,
   } from './lib/searchMarkers';
 
@@ -2140,15 +2141,32 @@
   function measureHtmlScrollbar(doc: Document, frame: HTMLIFrameElement, container: Element): ScrollbarMetrics {
     const scrollHeight = container.scrollHeight || 0;
     const clientHeight = container.clientHeight || 0;
+    const zoom = liveHtmlZoom(doc);
     let scrollbarWidth = 0;
     let horizontalScrollbarHeight = 0;
     if (usesWindowScrollbar(doc, container)) {
       const docEl = doc.documentElement;
-      scrollbarWidth = Math.max(0, frame.clientWidth - docEl.clientWidth);
-      horizontalScrollbarHeight = Math.max(0, frame.clientHeight - docEl.clientHeight);
+      const size = zoomedScrollbarSize({
+        kind: 'window',
+        zoom,
+        frameClientWidth: frame.clientWidth,
+        frameClientHeight: frame.clientHeight,
+        docClientWidth: docEl.clientWidth,
+        docClientHeight: docEl.clientHeight,
+      });
+      scrollbarWidth = size.scrollbarWidth;
+      horizontalScrollbarHeight = size.horizontalScrollbarHeight;
     } else if (container instanceof HTMLElement) {
-      scrollbarWidth = Math.max(0, container.offsetWidth - container.clientWidth);
-      horizontalScrollbarHeight = Math.max(0, container.offsetHeight - container.clientHeight);
+      const size = zoomedScrollbarSize({
+        kind: 'inner',
+        zoom,
+        offsetWidth: container.offsetWidth,
+        offsetHeight: container.offsetHeight,
+        clientWidth: container.clientWidth,
+        clientHeight: container.clientHeight,
+      });
+      scrollbarWidth = size.scrollbarWidth;
+      horizontalScrollbarHeight = size.horizontalScrollbarHeight;
     }
     return scrollbarMetrics(scrollHeight, clientHeight, scrollbarWidth, horizontalScrollbarHeight);
   }

@@ -8,6 +8,7 @@ import {
   markerTrackBox,
   matchCharOffset,
   pdfMatchYFraction,
+  zoomedScrollbarSize,
   type ScrollbarMetrics,
 } from './searchMarkers';
 
@@ -146,6 +147,69 @@ describe('htmlMarkFraction', () => {
     expect(htmlMarkFraction({ ...input, zoom: 1 })).toBeCloseTo((200 + 80) / 2000, 5);
     expect(htmlMarkFraction({ ...input, zoom: 0.75 })).toBeCloseTo((200 + 80 / 0.75) / 2000, 5);
     expect(htmlMarkFraction({ ...input, zoom: 1.5 })).toBeCloseTo((200 + 80 / 1.5) / 2000, 5);
+  });
+});
+
+describe('zoomedScrollbarSize', () => {
+  const bar = 17;
+  const zooms = [0.7, 1, 1.5];
+
+  it('keeps a window scrollbar at 17px for zoom 0.7, 1, and 1.5', () => {
+    const frameW = 1000;
+    const frameH = 640;
+    for (const zoom of zooms) {
+      // frame client* is outer px. documentElement client* is inner CSS px.
+      const size = zoomedScrollbarSize({
+        kind: 'window',
+        zoom,
+        frameClientWidth: frameW,
+        frameClientHeight: frameH,
+        docClientWidth: (frameW - bar) / zoom,
+        docClientHeight: (frameH - bar) / zoom,
+      });
+      expect({ zoom, ...size }).toEqual({
+        zoom,
+        scrollbarWidth: bar,
+        horizontalScrollbarHeight: bar,
+      });
+    }
+  });
+
+  it('keeps an inner overflow scrollbar at 17px for zoom 0.7, 1, and 1.5', () => {
+    const outerW = 1000;
+    const outerH = 640;
+    for (const zoom of zooms) {
+      // offset* and client* are both inner CSS px: outer visual size / zoom.
+      const size = zoomedScrollbarSize({
+        kind: 'inner',
+        zoom,
+        offsetWidth: outerW / zoom,
+        offsetHeight: outerH / zoom,
+        clientWidth: (outerW - bar) / zoom,
+        clientHeight: (outerH - bar) / zoom,
+      });
+      expect({ zoom, ...size }).toEqual({
+        zoom,
+        scrollbarWidth: bar,
+        horizontalScrollbarHeight: bar,
+      });
+    }
+  });
+
+  it('treats a non-finite or non-positive zoom as 1', () => {
+    const frameW = 1000;
+    const frameH = 640;
+    for (const zoom of [0, -1, Number.NaN, Number.POSITIVE_INFINITY]) {
+      const size = zoomedScrollbarSize({
+        kind: 'window',
+        zoom,
+        frameClientWidth: frameW,
+        frameClientHeight: frameH,
+        docClientWidth: frameW - bar,
+        docClientHeight: frameH - bar,
+      });
+      expect(size).toEqual({ scrollbarWidth: bar, horizontalScrollbarHeight: bar });
+    }
   });
 });
 

@@ -80,6 +80,49 @@ export function scrollbarMetrics(
 }
 
 /**
+ * Scrollbar thickness in outer (visual) pixels under HTML `zoom`.
+ *
+ * Chromium reports `frame.clientWidth` / `frame.clientHeight` in outer pixels, while
+ * `documentElement.clientWidth` and an inner overflow box's `offset* - client*` are
+ * inner CSS pixels (`(outer - scrollbar) / zoom`). A window scrollbar is
+ * `frame - doc * zoom`. An inner box is `(offset - client) * zoom`. `zoom` must be
+ * finite and greater than 0; anything else is treated as 1.
+ * Callers leave `scrollHeight` and `clientHeight` in that same CSS space — the ratio
+ * does not change with zoom.
+ */
+export function zoomedScrollbarSize(
+  input:
+    | {
+        kind: 'window';
+        zoom: number;
+        frameClientWidth: number;
+        frameClientHeight: number;
+        docClientWidth: number;
+        docClientHeight: number;
+      }
+    | {
+        kind: 'inner';
+        zoom: number;
+        offsetWidth: number;
+        offsetHeight: number;
+        clientWidth: number;
+        clientHeight: number;
+      },
+): { scrollbarWidth: number; horizontalScrollbarHeight: number } {
+  const zoom = Number.isFinite(input.zoom) && input.zoom > 0 ? input.zoom : 1;
+  if (input.kind === 'window') {
+    return {
+      scrollbarWidth: Math.max(0, Math.round(input.frameClientWidth - input.docClientWidth * zoom)),
+      horizontalScrollbarHeight: Math.max(0, Math.round(input.frameClientHeight - input.docClientHeight * zoom)),
+    };
+  }
+  return {
+    scrollbarWidth: Math.max(0, Math.round((input.offsetWidth - input.clientWidth) * zoom)),
+    horizontalScrollbarHeight: Math.max(0, Math.round((input.offsetHeight - input.clientHeight) * zoom)),
+  };
+}
+
+/**
  * Classic scrollbars (layout width > 0) inset the thumb travel by the square
  * stepper buttons and the horizontal-scrollbar corner. Overlay scrollbars
  * (width 0) use a 12px lane flush with the scrollport.
