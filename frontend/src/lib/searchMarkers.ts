@@ -82,10 +82,13 @@ export function scrollbarMetrics(
 /**
  * Scrollbar thickness in outer (visual) pixels under HTML `zoom`.
  *
- * Chromium reports `frame.clientWidth` / `frame.clientHeight` in outer pixels, while
- * `documentElement.clientWidth` and an inner overflow box's `offset* - client*` are
- * inner CSS pixels (`(outer - scrollbar) / zoom`). A window scrollbar is
- * `frame - doc * zoom`. An inner box is `(offset - client) * zoom`. `zoom` must be
+ * Chromium reports `frame.clientWidth` / `frame.clientHeight` in outer pixels.
+ * `documentElement.client*` depends on the document mode:
+ * - `CSS1Compat` (standards): client size stays in unzoomed viewport pixels, so
+ *   `frame - doc` is already the scrollbar in outer pixels.
+ * - `BackCompat` (quirks): client size is `(outer - scrollbar) / zoom`, so the
+ *   scrollbar is `frame - doc * zoom`.
+ * An inner overflow box is `(offset - client) * zoom` in both modes. `zoom` must be
  * finite and greater than 0; anything else is treated as 1.
  * Callers leave `scrollHeight` and `clientHeight` in that same CSS space — the ratio
  * does not change with zoom.
@@ -95,6 +98,8 @@ export function zoomedScrollbarSize(
     | {
         kind: 'window';
         zoom: number;
+        /** `Document.compatMode`. Only `BackCompat` scales `doc` client size by zoom. */
+        compatMode: string;
         frameClientWidth: number;
         frameClientHeight: number;
         docClientWidth: number;
@@ -111,9 +116,10 @@ export function zoomedScrollbarSize(
 ): { scrollbarWidth: number; horizontalScrollbarHeight: number } {
   const zoom = Number.isFinite(input.zoom) && input.zoom > 0 ? input.zoom : 1;
   if (input.kind === 'window') {
+    const scale = input.compatMode === 'BackCompat' ? zoom : 1;
     return {
-      scrollbarWidth: Math.max(0, Math.round(input.frameClientWidth - input.docClientWidth * zoom)),
-      horizontalScrollbarHeight: Math.max(0, Math.round(input.frameClientHeight - input.docClientHeight * zoom)),
+      scrollbarWidth: Math.max(0, Math.round(input.frameClientWidth - input.docClientWidth * scale)),
+      horizontalScrollbarHeight: Math.max(0, Math.round(input.frameClientHeight - input.docClientHeight * scale)),
     };
   }
   return {

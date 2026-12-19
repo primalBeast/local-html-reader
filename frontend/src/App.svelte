@@ -2149,6 +2149,7 @@
       const size = zoomedScrollbarSize({
         kind: 'window',
         zoom,
+        compatMode: doc.compatMode,
         frameClientWidth: frame.clientWidth,
         frameClientHeight: frame.clientHeight,
         docClientWidth: docEl.clientWidth,

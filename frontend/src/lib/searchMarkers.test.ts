@@ -154,24 +154,53 @@ describe('zoomedScrollbarSize', () => {
   const bar = 17;
   const zooms = [0.7, 1, 1.5];
 
-  it('keeps a window scrollbar at 17px for zoom 0.7, 1, and 1.5', () => {
+  it('keeps a standards-mode window scrollbar exact at zoom 0.7, 1, and 1.5', () => {
     const frameW = 1000;
     const frameH = 640;
     for (const zoom of zooms) {
-      // frame client* is outer px. documentElement client* is inner CSS px.
-      const size = zoomedScrollbarSize({
-        kind: 'window',
-        zoom,
-        frameClientWidth: frameW,
-        frameClientHeight: frameH,
-        docClientWidth: (frameW - bar) / zoom,
-        docClientHeight: (frameH - bar) / zoom,
-      });
-      expect({ zoom, ...size }).toEqual({
-        zoom,
-        scrollbarWidth: bar,
-        horizontalScrollbarHeight: bar,
-      });
+      for (const thickness of [bar, 0]) {
+        // CSS1Compat: documentElement client* stays in unzoomed viewport px.
+        const size = zoomedScrollbarSize({
+          kind: 'window',
+          zoom,
+          compatMode: 'CSS1Compat',
+          frameClientWidth: frameW,
+          frameClientHeight: frameH,
+          docClientWidth: frameW - thickness,
+          docClientHeight: frameH - thickness,
+        });
+        expect({ zoom, thickness, ...size }).toEqual({
+          zoom,
+          thickness,
+          scrollbarWidth: thickness,
+          horizontalScrollbarHeight: thickness,
+        });
+      }
+    }
+  });
+
+  it('keeps a quirks-mode window scrollbar exact at zoom 0.7, 1, and 1.5', () => {
+    const frameW = 1000;
+    const frameH = 640;
+    for (const zoom of zooms) {
+      for (const thickness of [bar, 0]) {
+        // BackCompat: documentElement client* is (outer - scrollbar) / zoom.
+        const size = zoomedScrollbarSize({
+          kind: 'window',
+          zoom,
+          compatMode: 'BackCompat',
+          frameClientWidth: frameW,
+          frameClientHeight: frameH,
+          docClientWidth: (frameW - thickness) / zoom,
+          docClientHeight: (frameH - thickness) / zoom,
+        });
+        expect({ zoom, thickness, ...size }).toEqual({
+          zoom,
+          thickness,
+          scrollbarWidth: thickness,
+          horizontalScrollbarHeight: thickness,
+        });
+      }
     }
   });
 
@@ -179,7 +208,7 @@ describe('zoomedScrollbarSize', () => {
     const outerW = 1000;
     const outerH = 640;
     for (const zoom of zooms) {
-      // offset* and client* are both inner CSS px: outer visual size / zoom.
+      // offset* and client* are both inner CSS px: (outer visual size) / zoom.
       const size = zoomedScrollbarSize({
         kind: 'inner',
         zoom,
@@ -200,15 +229,22 @@ describe('zoomedScrollbarSize', () => {
     const frameW = 1000;
     const frameH = 640;
     for (const zoom of [0, -1, Number.NaN, Number.POSITIVE_INFINITY]) {
-      const size = zoomedScrollbarSize({
-        kind: 'window',
-        zoom,
-        frameClientWidth: frameW,
-        frameClientHeight: frameH,
-        docClientWidth: frameW - bar,
-        docClientHeight: frameH - bar,
-      });
-      expect(size).toEqual({ scrollbarWidth: bar, horizontalScrollbarHeight: bar });
+      for (const compatMode of ['CSS1Compat', 'BackCompat']) {
+        const size = zoomedScrollbarSize({
+          kind: 'window',
+          zoom,
+          compatMode,
+          frameClientWidth: frameW,
+          frameClientHeight: frameH,
+          docClientWidth: frameW - bar,
+          docClientHeight: frameH - bar,
+        });
+        expect({ compatMode, ...size }).toEqual({
+          compatMode,
+          scrollbarWidth: bar,
+          horizontalScrollbarHeight: bar,
+        });
+      }
     }
   });
 });
