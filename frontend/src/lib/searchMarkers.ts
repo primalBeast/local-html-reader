@@ -352,3 +352,287 @@ export function markerLanes(hasList: boolean, hasPage: boolean): {
   if (hasPage) return { list: null, page: { x: 0, width: 1 } };
   return { list: null, page: null };
 }
+
+/**
+ * Table of Contents blocks are omitted from scrollbar ticks only.
+ * In-document highlights and x/n navigation still see those matches.
+ *
+ * A hit is in a TOC when the element or one of its ancestors is a TOC block.
+ * `<body>`, `<html>`, `<main>`, and `<article>` are never promoted to a TOC
+ * just because they contain a TOC child or a "Contents" heading. A normal
+ * content `<section>` is likewise left alone unless that section itself is
+ * the TOC block (explicit landmark, or a wrapper whose only content is the
+ * heading plus its anchor list).
+ */
+
+const TOC_EXACT_ID_OR_CLASS = new Set([
+  'toc',
+  'table-of-contents',
+  'tableofcontents',
+  'table_of_contents',
+  'text-table-of-contents',
+  'toctree-wrapper',
+  'sphinxsidebar',
+  'md-sidebar--secondary',
+  'md-nav--secondary',
+]);
+
+/** Heading + list heuristics never swallow these document roots. */
+const TOC_HEURISTIC_SKIP = new Set(['HTML', 'BODY', 'MAIN', 'ARTICLE']);
+
+const TOC_WRAPPER_TAGS = new Set(['SECTION', 'DIV', 'DETAILS', 'ASIDE', 'NAV']);
+
+const TOC_PHRASE = /\btable\s+of\s+contents\b/i;
+const CONTENTS_WORD = /\bcontents\b/i;
+
+function tagOf(el: Element): string {
+  return el.tagName.toUpperCase();
+}
+
+function normalizeWs(text: string): string {
+  return text.replace(/\u00a0/g, ' ').replace(/\s+/g, ' ').trim();
+}
+
+function textIsExactTocTitle(text: string): boolean {
+  const norm = normalizeWs(text).toLowerCase();
+  return norm === 'table of contents' || norm === 'contents';
+}
+
+function labelSaysToc(text: string): boolean {
+  return TOC_PHRASE.test(text) || CONTENTS_WORD.test(text);
+}
+
+/** Token match: `toc` inside `stock` / `protocol` is not a token. */
+function tokensSignalToc(value: string): boolean {
+  const tokens = value.toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
+  for (let i = 0; i < tokens.length; i++) {
+    const token = tokens[i];
+    if (token === 'toc' || token === 'toctree' || token === 'tableofcontents') return true;
+    if (token === 'table' && tokens[i + 1] === 'of' && tokens[i + 2] === 'contents') return true;
+  }
+  return false;
+}
+
+function idOrClassIndicatesToc(el: Element): boolean {
+  const id = el.getAttribute('id');
+  if (id) {
+    const lower = id.toLowerCase();
+    if (TOC_EXACT_ID_OR_CLASS.has(lower) || tokensSignalToc(lower)) return true;
+  }
+  const classes = el.classList;
+  if (!classes) return false;
+  for (let i = 0; i < classes.length; i++) {
+    const lower = classes[i].toLowerCase();
+    if (TOC_EXACT_ID_OR_CLASS.has(lower) || tokensSignalToc(lower)) return true;
+  }
+  return false;
+}
+
+function hasRole(el: Element, role: string): boolean {
+  const raw = el.getAttribute('role');
+  if (!raw) return false;
+  return raw.toLowerCase().split(/\s+/).includes(role);
+}
+
+function hasMdTocComponent(el: Element): boolean {
+  const value = el.getAttribute('data-md-component');
+  return value != null && value.trim().toLowerCase() === 'toc';
+}
+
+function hasEpubTocType(el: Element): boolean {
+  const value = el.getAttribute('epub:type');
+  if (!value) return false;
+  return value.toLowerCase().split(/\s+/).includes('toc');
+}
+
+function ariaIndicatesToc(el: Element): boolean {
+  const label = el.getAttribute('aria-label');
+  if (label && labelSaysToc(label)) return true;
+  const labelledby = el.getAttribute('aria-labelledby');
+  if (!labelledby) return false;
+  const doc = el.ownerDocument;
+  if (!doc) return false;
+  const parts: string[] = [];
+  for (const id of labelledby.trim().split(/\s+/)) {
+    if (!id) continue;
+    const ref = doc.getElementById(id);
+    if (ref) parts.push(ref.textContent || '');
+  }
+  return parts.length > 0 && labelSaysToc(parts.join(' '));
+}
+
+function hasClassToken(el: Element, name: string): boolean {
+  const want = name.toLowerCase();
+  const classes = el.classList;
+  if (!classes) return false;
+  for (let i = 0; i < classes.length; i++) {
+    if (classes[i].toLowerCase() === want) return true;
+  }
+  return false;
+}
+
+function isTocHeading(el: Element): boolean {
+  const tag = tagOf(el);
+  const heading = /^H[1-6]$/.test(tag) || tag === 'SUMMARY' || hasClassToken(el, 'toc-title');
+  if (!heading) return false;
+  return textIsExactTocTitle(el.textContent || '');
+}
+
+/** The element itself, or a single wrapper whose only child is a TOC heading. */
+function tocHeadingOf(el: Element): Element | null {
+  if (isTocHeading(el)) return el;
+  const kids = significantChildren(el);
+  if (kids.length !== 1) return null;
+  const only = kids[0];
+  if (!isTocHeading(only)) return null;
+  if (normalizeWs(el.textContent || '') !== normalizeWs(only.textContent || '')) return null;
+  return only;
+}
+
+function isIgnorableChild(el: Element): boolean {
+  const tag = tagOf(el);
+  if (tag === 'SCRIPT' || tag === 'STYLE' || tag === 'TEMPLATE' || tag === 'LINK' || tag === 'META') {
+    return true;
+  }
+  if (tag === 'BR' || tag === 'HR') return true;
+  return !(el.textContent || '').replace(/\u00a0/g, ' ').trim();
+}
+
+function significantChildren(el: Element): Element[] {
+  const out: Element[] = [];
+  for (const kid of el.children) {
+    if (!isIgnorableChild(kid)) out.push(kid);
+  }
+  return out;
+}
+
+function isHashHref(href: string): boolean {
+  const bare = href.trim();
+  return bare.length > 1 && bare.startsWith('#') && !/\s/.test(bare);
+}
+
+/** A `ul`/`ol` whose links are in-page `#anchor`s (strict majority). */
+function isAnchorLinkList(el: Element): boolean {
+  const tag = tagOf(el);
+  if (tag !== 'UL' && tag !== 'OL') return false;
+  const links = el.querySelectorAll('a[href]');
+  if (links.length === 0) return false;
+  let hash = 0;
+  for (const link of links) {
+    const href = link.getAttribute('href') || '';
+    if (isHashHref(href)) hash++;
+  }
+  return hash >= 1 && hash * 2 > links.length;
+}
+
+/** Element whose only content is one or more anchor lists, possibly wrapped once. */
+function isPureListWrapper(el: Element, depth = 0): boolean {
+  if (isAnchorLinkList(el)) return true;
+  if (depth > 3) return false;
+  if (!TOC_WRAPPER_TAGS.has(tagOf(el))) return false;
+  let found = false;
+  let count = 0;
+  for (const kid of el.children) {
+    if (isIgnorableChild(kid)) continue;
+    count++;
+    if (count > 2) return false;
+    if (isAnchorLinkList(kid) || isPureListWrapper(kid, depth + 1)) {
+      found = true;
+      continue;
+    }
+    return false;
+  }
+  return found;
+}
+
+function hasPrecedingTocHeading(el: Element): boolean {
+  let prev = el.previousElementSibling;
+  while (prev) {
+    if (isIgnorableChild(prev)) {
+      prev = prev.previousElementSibling;
+      continue;
+    }
+    if (isAnchorLinkList(prev) || isPureListWrapper(prev)) {
+      prev = prev.previousElementSibling;
+      continue;
+    }
+    return tocHeadingOf(prev) != null;
+  }
+  return false;
+}
+
+function hasFollowingTocList(el: Element): boolean {
+  let next = el.nextElementSibling;
+  while (next) {
+    if (isIgnorableChild(next)) {
+      next = next.nextElementSibling;
+      continue;
+    }
+    return isAnchorLinkList(next) || isPureListWrapper(next);
+  }
+  return false;
+}
+
+function isPairedTocList(el: Element): boolean {
+  if (!hasPrecedingTocHeading(el)) return false;
+  return isAnchorLinkList(el) || isPureListWrapper(el);
+}
+
+function isTocHeadingBlock(el: Element): boolean {
+  if (tocHeadingOf(el) == null) return false;
+  return hasFollowingTocList(el);
+}
+
+/**
+ * A small wrapper whose direct content is a TOC heading plus an anchor list.
+ * Extra paragraphs, headings, or sections keep this from matching, so a
+ * normal chapter `<section>` that starts with a contents list stays included.
+ */
+function isDedicatedHeadingListToc(el: Element): boolean {
+  const tag = tagOf(el);
+  if (!TOC_WRAPPER_TAGS.has(tag)) return false;
+  let heading = false;
+  let list = false;
+  let count = 0;
+  for (const kid of el.children) {
+    if (isIgnorableChild(kid)) continue;
+    count++;
+    if (count > 4) return false;
+    if (!heading && tocHeadingOf(kid)) {
+      heading = true;
+      continue;
+    }
+    if (isAnchorLinkList(kid) || isPureListWrapper(kid)) {
+      list = true;
+      continue;
+    }
+    return false;
+  }
+  return heading && list;
+}
+
+function isTocBlock(el: Element): boolean {
+  const tag = tagOf(el);
+  if (tag === 'HTML' || tag === 'BODY') return false;
+  if (hasRole(el, 'doc-toc') || hasMdTocComponent(el) || hasEpubTocType(el)) return true;
+  if (idOrClassIndicatesToc(el) || ariaIndicatesToc(el)) return true;
+  if (TOC_HEURISTIC_SKIP.has(tag)) return false;
+  if (isPairedTocList(el) || isTocHeadingBlock(el) || isDedicatedHeadingListToc(el)) return true;
+  return false;
+}
+
+/** True when `node` sits inside a Table of Contents block (the block itself counts). */
+export function isInsideTableOfContents(node: Node | null | undefined): boolean {
+  if (!node) return false;
+  let el: Element | null = node.nodeType === Node.ELEMENT_NODE ? (node as Element) : node.parentElement;
+  while (el) {
+    if (isTocBlock(el)) return true;
+    el = el.parentElement;
+  }
+  return false;
+}
+
+/** Scrollbar-marker hits with Table of Contents matches removed. Order is preserved. */
+export function filterBodyMarks<T extends Node>(marks: readonly T[]): T[] {
+  return marks.filter((mark) => !isInsideTableOfContents(mark));
+}

@@ -1,9 +1,12 @@
+// @vitest-environment jsdom
 import { describe, expect, it } from 'vitest';
 import {
   binFractions,
   documentMarkFraction,
+  filterBodyMarks,
   fractionToTrackY,
   htmlMarkFraction,
+  isInsideTableOfContents,
   markerLanes,
   markerTrackBox,
   matchCharOffset,
@@ -309,5 +312,208 @@ describe('pdf match fractions', () => {
         numPages: 4,
       }),
     ).toBeCloseTo(1.5 / 4, 5);
+  });
+});
+
+const MARK_SCROLL_HEIGHT = 2000;
+
+function markFraction(mark: HTMLElement): number {
+  const rectTop = Number(mark.dataset.top);
+  const rectHeight = Number(mark.dataset.h ?? 20);
+  return htmlMarkFraction({
+    rectTop,
+    rectHeight,
+    containerTop: 0,
+    scrollTop: 0,
+    scrollHeight: MARK_SCROLL_HEIGHT,
+    zoom: 1,
+  });
+}
+
+/** Orange `list` marks and blue `page` marks, as the two scrollbar layers. */
+function layerMarks(html: string): { list: HTMLElement[]; page: HTMLElement[] } {
+  document.body.innerHTML = html;
+  const all = [...document.querySelectorAll('mark')] as HTMLElement[];
+  return {
+    list: all.filter((mark) => mark.dataset.layer === 'list'),
+    page: all.filter((mark) => mark.dataset.layer === 'page'),
+  };
+}
+
+function texts(marks: readonly HTMLElement[]): string[] {
+  return marks.map((mark) => (mark.textContent || '').trim());
+}
+
+/**
+ * TOC ticks drop out of both layers. Body ticks keep the fraction `htmlMarkFraction`
+ * would plot for that mark, so removing the TOC does not move the body ticks.
+ */
+function expectBodyTicks(html: string, listTexts: string[], pageTexts: string[]): void {
+  const { list, page } = layerMarks(html);
+  const listBody = filterBodyMarks(list);
+  const pageBody = filterBodyMarks(page);
+  expect(texts(listBody)).toEqual(listTexts);
+  expect(texts(pageBody)).toEqual(pageTexts);
+  for (const mark of [...listBody, ...pageBody]) {
+    expect(isInsideTableOfContents(mark)).toBe(false);
+    const rectTop = Number(mark.dataset.top);
+    const rectHeight = Number(mark.dataset.h ?? 20);
+    expect(markFraction(mark)).toBeCloseTo((rectTop + rectHeight / 2) / MARK_SCROLL_HEIGHT, 5);
+  }
+  const kept = new Set<HTMLElement>([...listBody, ...pageBody]);
+  for (const mark of [...list, ...page]) {
+    expect(isInsideTableOfContents(mark)).toBe(!kept.has(mark));
+  }
+}
+
+describe('table of contents scrollbar exclusion', () => {
+  it('drops nav[role=doc-toc] hits and keeps body fractions on both layers', () => {
+    expectBodyTicks(
+      `
+      <nav role="doc-toc">
+        <a href="#ch"><mark data-layer="list" data-top="40">toc-list</mark></a>
+        <mark data-layer="page" data-top="48">toc-page</mark>
+      </nav>
+      <p id="ch">
+        <mark data-layer="list" data-top="800">body-list</mark>
+        <mark data-layer="page" data-top="880" data-h="40">body-page</mark>
+      </p>
+      `,
+      ['body-list'],
+      ['body-page'],
+    );
+  });
+
+  it('drops #TOC, .toc, aria-label, and .toctree-wrapper hits', () => {
+    expectBodyTicks(
+      `
+      <nav id="TOC"><mark data-layer="list" data-top="10">pandoc</mark></nav>
+      <div class="toc"><mark data-layer="page" data-top="20">classic</mark></div>
+      <div aria-label="Table of Contents"><mark data-layer="list" data-top="30">labelled</mark></div>
+      <div class="toctree-wrapper compound"><mark data-layer="page" data-top="40">sphinx</mark></div>
+      <div class="sphinxsidebar"><mark data-layer="list" data-top="42">sidebar</mark></div>
+      <nav class="md-nav md-nav--secondary" data-md-component="toc"><mark data-layer="page" data-top="44">mkdocs</mark></nav>
+      <nav aria-labelledby="toc-label"><h2 id="toc-label">Table of Contents</h2><mark data-layer="list" data-top="46">by-id</mark></nav>
+      <article>
+        <mark data-layer="list" data-top="600" data-h="20">body-list</mark>
+        <mark data-layer="page" data-top="700" data-h="20">body-page</mark>
+      </article>
+      `,
+      ['body-list'],
+      ['body-page'],
+    );
+  });
+
+  it('drops a Table of Contents heading paired with a list of #anchor links', () => {
+    expectBodyTicks(
+      `
+      <h2>Table of <mark data-layer="page" data-top="20">Contents</mark></h2>
+      <ul>
+        <li><a href="#intro"><mark data-layer="list" data-top="60">toc-list</mark></a></li>
+        <li><a href="#next"><mark data-layer="list" data-top="80">toc-page</mark></a></li>
+      </ul>
+      <section id="intro">
+        <h2>Introduction</h2>
+        <p>
+          <mark data-layer="list" data-top="900">body-list</mark>
+          <mark data-layer="page" data-top="960" data-h="16">body-page</mark>
+        </p>
+      </section>
+      `,
+      ['body-list'],
+      ['body-page'],
+    );
+  });
+
+  it('drops the same heading+list when it is the only content of a wrapper', () => {
+    expectBodyTicks(
+      `
+      <section>
+        <div class="toc-title">Contents</div>
+        <ol>
+          <li><a href="#a"><mark data-layer="list" data-top="100">toc-list</mark></a></li>
+        </ol>
+      </section>
+      <p><mark data-layer="list" data-top="1100">body-list</mark></p>
+      <p><mark data-layer="page" data-top="1200">body-page</mark></p>
+      `,
+      ['body-list'],
+      ['body-page'],
+    );
+  });
+
+  it('keeps a normal section, main, and article and only drops their TOC child', () => {
+    expectBodyTicks(
+      `
+      <section>
+        <h2>Table of Contents</h2>
+        <ul>
+          <li><a href="#intro"><mark data-layer="list" data-top="50">sec-toc-list</mark></a></li>
+        </ul>
+        <h2 id="intro">Introduction</h2>
+        <p><mark data-layer="list" data-top="500">sec-body-list</mark></p>
+        <p><mark data-layer="page" data-top="540">sec-body-page</mark></p>
+      </section>
+      <main>
+        <nav class="toc"><mark data-layer="list" data-top="70">main-toc</mark></nav>
+        <p><mark data-layer="page" data-top="1500">main-body</mark></p>
+      </main>
+      <article>
+        <div id="table-of-contents"><mark data-layer="page" data-top="90">article-toc</mark></div>
+        <p><mark data-layer="list" data-top="1600">article-body</mark></p>
+      </article>
+      `,
+      ['sec-body-list', 'article-body'],
+      ['sec-body-page', 'main-body'],
+    );
+  });
+
+  it('does not treat stock, protocol, or main content as a table of contents', () => {
+    expectBodyTicks(
+      `
+      <div class="stock"><mark data-layer="list" data-top="200">stock</mark></div>
+      <div id="protocol" class="protocol"><mark data-layer="page" data-top="240">protocol</mark></div>
+      <section aria-label="main content"><mark data-layer="list" data-top="280">content</mark></section>
+      <p aria-label="content"><mark data-layer="page" data-top="320">singular</mark></p>
+      <div class="autocomplete"><mark data-layer="list" data-top="360">autocomplete</mark></div>
+      <h2>Contents of the archive</h2>
+      <ul>
+        <li><a href="#x"><mark data-layer="page" data-top="400">not-a-toc-list</mark></a></li>
+      </ul>
+      `,
+      ['stock', 'content', 'autocomplete'],
+      ['protocol', 'singular', 'not-a-toc-list'],
+    );
+  });
+
+  it('skips a leading TOC mark so the scroll container follows a main-body mark', () => {
+    const { list, page } = layerMarks(`
+      <nav class="toc" id="toc">
+        <mark data-layer="list" data-top="8">sidebar</mark>
+        <mark data-layer="page" data-top="16">sidebar-page</mark>
+      </nav>
+      <article>
+        <mark data-layer="page" data-top="640">body-page</mark>
+      </article>
+    `);
+    // Same order App uses: orange list layer, then blue page layer.
+    let chosen: HTMLElement | null = null;
+    for (const mark of list) {
+      if (mark.isConnected && !isInsideTableOfContents(mark)) {
+        chosen = mark;
+        break;
+      }
+    }
+    if (!chosen) {
+      for (const mark of page) {
+        if (mark.isConnected && !isInsideTableOfContents(mark)) {
+          chosen = mark;
+          break;
+        }
+      }
+    }
+    expect(chosen?.textContent).toBe('body-page');
+    expect(filterBodyMarks(list)).toEqual([]);
+    expect(texts(filterBodyMarks(page))).toEqual(['body-page']);
   });
 });

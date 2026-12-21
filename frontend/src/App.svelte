@@ -88,7 +88,9 @@
   import { findCounterLabel, shouldAcceptIframeLoad } from './lib/findCounter';
   import {
     emptyScrollbarMetrics,
+    filterBodyMarks,
     htmlMarkFraction,
+    isInsideTableOfContents,
     scrollbarMetrics,
     zoomedScrollbarSize,
     type ScrollbarMetrics,
@@ -2097,17 +2099,19 @@
 
   function firstConnectedMark(): HTMLElement | null {
     for (const mark of listMarks) {
-      if (mark.isConnected) return mark;
+      if (mark.isConnected && !isInsideTableOfContents(mark)) return mark;
     }
     for (const mark of pageMarks) {
-      if (mark.isConnected) return mark;
+      if (mark.isConnected && !isInsideTableOfContents(mark)) return mark;
     }
     return null;
   }
 
   /**
    * The scroller the thumb belongs to. The document's scrolling element, unless
-   * that element does not scroll — then the scrollable ancestor of the first mark.
+   * that element does not scroll — then the scrollable ancestor of the first
+   * main-body mark. Table of Contents marks are skipped so a scrollable TOC
+   * sidebar does not supply the thumb metrics.
    */
   function activeHtmlScrollContainer(doc: Document, mark: HTMLElement | null): Element {
     const root = doc.scrollingElement ?? doc.documentElement;
@@ -2178,7 +2182,8 @@
     container: Element,
     zoom: number,
   ): number[] {
-    if (!marks.length) return [];
+    const bodyMarks = filterBodyMarks(marks);
+    if (!bodyMarks.length) return [];
     const root = usesWindowScrollbar(doc, container);
     const scrollTop = root
       ? (doc.defaultView?.scrollY ?? (container instanceof HTMLElement ? container.scrollTop : 0))
@@ -2188,7 +2193,7 @@
     const containerTop = root || !(container instanceof HTMLElement) ? 0 : container.getBoundingClientRect().top;
     const scrollHeight = container.scrollHeight || 0;
     const out: number[] = [];
-    for (const mark of marks) {
+    for (const mark of bodyMarks) {
       if (!mark.isConnected) continue;
       const rect = mark.getBoundingClientRect();
       out.push(
