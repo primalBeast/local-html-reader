@@ -468,6 +468,90 @@ describe('table of contents scrollbar exclusion', () => {
     );
   });
 
+  it('keeps body marks in a page wrapper that has a TOC child and a main', () => {
+    expectBodyTicks(
+      `
+      <div class="page has-toc">
+        <nav class="toc">
+          <mark data-layer="list" data-top="30">page-toc-list</mark>
+          <mark data-layer="page" data-top="36">page-toc-page</mark>
+        </nav>
+        <main>
+          <p>
+            <mark data-layer="list" data-top="800">body-list</mark>
+            <mark data-layer="page" data-top="880" data-h="40">body-page</mark>
+          </p>
+        </main>
+      </div>
+      `,
+      ['body-list'],
+      ['body-page'],
+    );
+  });
+
+  it('keeps body marks inside main.with-toc', () => {
+    expectBodyTicks(
+      `
+      <main class="with-toc">
+        <p>
+          <mark data-layer="list" data-top="640">body-list</mark>
+          <mark data-layer="page" data-top="720">body-page</mark>
+        </p>
+      </main>
+      `,
+      ['body-list'],
+      ['body-page'],
+    );
+  });
+
+  it('treats only an exact contents label or a table-of-contents phrase as a TOC name', () => {
+    expectBodyTicks(
+      `
+      <main aria-label="Main contents">
+        <mark data-layer="list" data-top="500">main-list</mark>
+        <mark data-layer="page" data-top="540">main-page</mark>
+      </main>
+      <div aria-label="Page contents">
+        <mark data-layer="list" data-top="600">page-list</mark>
+        <mark data-layer="page" data-top="640">page-page</mark>
+      </div>
+      <nav aria-label="Contents">
+        <mark data-layer="list" data-top="20">exact-contents</mark>
+      </nav>
+      <nav aria-label="Table of Contents">
+        <mark data-layer="page" data-top="28">phrase-toc</mark>
+      </nav>
+      `,
+      ['main-list', 'page-list'],
+      ['main-page', 'page-page'],
+    );
+  });
+
+  it('does not treat page-layout toc flags as a table of contents', () => {
+    expectBodyTicks(
+      `
+      <div class="has-toc">
+        <p><mark data-layer="list" data-top="200">has-list</mark></p>
+      </div>
+      <div class="show_toc">
+        <p><mark data-layer="page" data-top="240">show-page</mark></p>
+      </div>
+      <section id="tocOpen" class="toc-hidden withoutToc">
+        <p><mark data-layer="list" data-top="280">camel-list</mark></p>
+        <p><mark data-layer="page" data-top="320">camel-page</mark></p>
+      </section>
+      <div class="no-toc hide-toc toc-closed toc-disabled toc-visible">
+        <p><mark data-layer="list" data-top="360">flags-list</mark></p>
+      </div>
+      <nav class="toc">
+        <mark data-layer="page" data-top="40">still-toc</mark>
+      </nav>
+      `,
+      ['has-list', 'camel-list', 'flags-list'],
+      ['show-page', 'camel-page'],
+    );
+  });
+
   it('does not treat stock, protocol, or main content as a table of contents', () => {
     expectBodyTicks(
       `

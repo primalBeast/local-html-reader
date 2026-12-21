@@ -358,11 +358,12 @@ export function markerLanes(hasList: boolean, hasPage: boolean): {
  * In-document highlights and x/n navigation still see those matches.
  *
  * A hit is in a TOC when the element or one of its ancestors is a TOC block.
- * `<body>`, `<html>`, `<main>`, and `<article>` are never promoted to a TOC
- * just because they contain a TOC child or a "Contents" heading. A normal
- * content `<section>` is likewise left alone unless that section itself is
- * the TOC block (explicit landmark, or a wrapper whose only content is the
- * heading plus its anchor list).
+ * `<html>` and `<body>` are never TOC blocks. `<main>`, `<article>`, and any
+ * element that contains a `<main>` or `<article>` are never TOC blocks either,
+ * even when a class or label looks like a TOC — so a page wrapper cannot wipe
+ * out body markers. A normal content `<section>` is left alone unless that
+ * section itself is the TOC block (explicit landmark, or a wrapper whose only
+ * content is the heading plus its anchor list).
  */
 
 const TOC_EXACT_ID_OR_CLASS = new Set([
@@ -383,7 +384,25 @@ const TOC_HEURISTIC_SKIP = new Set(['HTML', 'BODY', 'MAIN', 'ARTICLE']);
 const TOC_WRAPPER_TAGS = new Set(['SECTION', 'DIV', 'DETAILS', 'ASIDE', 'NAV']);
 
 const TOC_PHRASE = /\btable\s+of\s+contents\b/i;
-const CONTENTS_WORD = /\bcontents\b/i;
+
+/**
+ * Layout flags on a page shell (`has-toc`, `toc-open`, …). They are not a
+ * TOC landmark. Hyphen, underscore, and camelCase forms normalize together.
+ */
+const TOC_LAYOUT_STATE = new Set([
+  'has-toc',
+  'with-toc',
+  'no-toc',
+  'without-toc',
+  'show-toc',
+  'hide-toc',
+  'toc-open',
+  'toc-closed',
+  'toc-enabled',
+  'toc-disabled',
+  'toc-visible',
+  'toc-hidden',
+]);
 
 function tagOf(el: Element): string {
   return el.tagName.toUpperCase();
@@ -398,12 +417,25 @@ function textIsExactTocTitle(text: string): boolean {
   return norm === 'table of contents' || norm === 'contents';
 }
 
-function labelSaysToc(text: string): boolean {
-  return TOC_PHRASE.test(text) || CONTENTS_WORD.test(text);
+/** ARIA names: the phrase "table of contents", or the exact word "contents". */
+function ariaTextIndicatesToc(text: string): boolean {
+  if (TOC_PHRASE.test(text)) return true;
+  return normalizeWs(text).toLowerCase() === 'contents';
+}
+
+/** `has-toc` / `has_toc` / `hasToc` — a page-layout flag, not a TOC name. */
+function isTocLayoutState(value: string): boolean {
+  const norm = value
+    .replace(/([a-z0-9])([A-Z])/g, '$1-$2')
+    .replace(/([A-Z]+)([A-Z][a-z])/g, '$1-$2')
+    .replace(/[_\s]+/g, '-')
+    .toLowerCase();
+  return TOC_LAYOUT_STATE.has(norm);
 }
 
 /** Token match: `toc` inside `stock` / `protocol` is not a token. */
 function tokensSignalToc(value: string): boolean {
+  if (isTocLayoutState(value)) return false;
   const tokens = value.toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
   for (let i = 0; i < tokens.length; i++) {
     const token = tokens[i];
@@ -413,17 +445,19 @@ function tokensSignalToc(value: string): boolean {
   return false;
 }
 
+function idOrClassValueIndicatesToc(raw: string): boolean {
+  if (isTocLayoutState(raw)) return false;
+  const lower = raw.toLowerCase();
+  return TOC_EXACT_ID_OR_CLASS.has(lower) || tokensSignalToc(lower);
+}
+
 function idOrClassIndicatesToc(el: Element): boolean {
   const id = el.getAttribute('id');
-  if (id) {
-    const lower = id.toLowerCase();
-    if (TOC_EXACT_ID_OR_CLASS.has(lower) || tokensSignalToc(lower)) return true;
-  }
+  if (id && idOrClassValueIndicatesToc(id)) return true;
   const classes = el.classList;
   if (!classes) return false;
   for (let i = 0; i < classes.length; i++) {
-    const lower = classes[i].toLowerCase();
-    if (TOC_EXACT_ID_OR_CLASS.has(lower) || tokensSignalToc(lower)) return true;
+    if (idOrClassValueIndicatesToc(classes[i])) return true;
   }
   return false;
 }
@@ -447,7 +481,7 @@ function hasEpubTocType(el: Element): boolean {
 
 function ariaIndicatesToc(el: Element): boolean {
   const label = el.getAttribute('aria-label');
-  if (label && labelSaysToc(label)) return true;
+  if (label && ariaTextIndicatesToc(label)) return true;
   const labelledby = el.getAttribute('aria-labelledby');
   if (!labelledby) return false;
   const doc = el.ownerDocument;
@@ -458,7 +492,7 @@ function ariaIndicatesToc(el: Element): boolean {
     const ref = doc.getElementById(id);
     if (ref) parts.push(ref.textContent || '');
   }
-  return parts.length > 0 && labelSaysToc(parts.join(' '));
+  return parts.length > 0 && ariaTextIndicatesToc(parts.join(' '));
 }
 
 function hasClassToken(el: Element, name: string): boolean {
@@ -614,6 +648,9 @@ function isDedicatedHeadingListToc(el: Element): boolean {
 function isTocBlock(el: Element): boolean {
   const tag = tagOf(el);
   if (tag === 'HTML' || tag === 'BODY') return false;
+  // Page shells and document roots are never TOC blocks, even with a TOC-like
+  // class or label. Descendants that are real TOC landmarks still match.
+  if (tag === 'MAIN' || tag === 'ARTICLE' || el.querySelector('main, article') != null) return false;
   if (hasRole(el, 'doc-toc') || hasMdTocComponent(el) || hasEpubTocType(el)) return true;
   if (idOrClassIndicatesToc(el) || ariaIndicatesToc(el)) return true;
   if (TOC_HEURISTIC_SKIP.has(tag)) return false;
