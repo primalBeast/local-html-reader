@@ -8,6 +8,7 @@
   import { matchCharOffset, pdfMatchYFraction, scrollbarMetrics, type ScrollbarMetrics } from './searchMarkers';
   import { indexMarkY } from './sideIndex';
   import { buildToc, destTop, topFraction, readingKeyFromPages, type OutlineNode, type TocRow } from './pdfOutline';
+import { activeTocId, scrollIntoContainer } from './tocSync';
   import {
     correctScrollByVisual,
     pageFraction,
@@ -26,6 +27,8 @@
   export type PdfFindLayer = 'list' | 'page';
   /** 1-based page and the 0-based index of the hit on that page. */
   export type PdfMatchJump = { page: number; pageIndex: number };
+  /** Which scroll just finished: a find pass, showPage, or a chosen hit. */
+  export type PdfSearchLand = 'find' | 'page' | 'match';
   export type PdfFindApi = {
     search(layer: PdfFindLayer, query: string, flags: PdfFindFlags, jump?: PdfMatchJump | null): void;
     again(layer: PdfFindLayer, previous: boolean): void;
@@ -50,6 +53,9 @@
     onPdfFind,
     onMatchFractions,
     onBookmark,
+    onSearchLanded,
+    onOutlineReady,
+    onContentsSync,
   }: {
     src: string;
     overlay?: boolean;
@@ -74,6 +80,15 @@
     }) => void;
     /** Adds “Bookmark this” to the right-click menu. */
     onBookmark?: () => void;
+    /**
+     * A find pass, showPage, or selected-hit scroll has been applied.
+     * Fired on a microtask so the caller can arm the listener first.
+     */
+    onSearchLanded?: (kind: PdfSearchLand) => void;
+    /** Outline rows were replaced and, when present, painted. */
+    onOutlineReady?: () => void;
+    /** Scroll the outline to the reading position. False when the pages are not measurable yet. */
+    onContentsSync?: (sync: (() => boolean) | null) => void;
   } = $props();
 
   let frame = $state<HTMLDivElement | null>(null);
@@ -288,7 +303,55 @@
   function setToc(items: TocRow[]) {
     tocItems = items;
     toc = items;
-    if (!items.length) showTocLine = false;
+    if (!items.length) {
+      showTocLine = false;
+      onOutlineReady?.();
+      return;
+    }
+    // Wait until the rows exist, then let the opener scroll the active one in.
+    requestAnimationFrame(() => {
+      requestAnimationFrame(() => {
+        placeTocLine();
+        onOutlineReady?.();
+      });
+    });
+  }
+
+  /**
+   * Active outline row for the middle of the PDF pane, brought into the outline
+   * scroller only. Returns false when the outline exists but page boxes are not
+   * measurable yet.
+   */
+  function syncOutline(): boolean {
+    const pane = tocEl;
+    const box = scroller;
+    const root = host;
+    if (!pane || !box || !root || tocItems.length === 0) return tocItems.length === 0;
+    const boxRect = box.getBoundingClientRect();
+    const pages: { pageNumber: number; top: number; bottom: number }[] = [];
+    for (const node of root.querySelectorAll('.page')) {
+      if (!(node instanceof HTMLElement)) continue;
+      const pageNumber = Number(node.dataset.pageNumber);
+      if (!pageNumber) continue;
+      const rect = node.getBoundingClientRect();
+      const top = rect.top - boxRect.top + box.scrollTop;
+      pages.push({ pageNumber, top, bottom: top + Math.max(rect.height, 1) });
+    }
+    const position = readingKeyFromPages(box.scrollTop + box.clientHeight / 2, pages);
+    if (position === null) return false;
+    const entries: { id: string; position: number }[] = [];
+    for (const item of tocItems) {
+      if (item.key === null || !Number.isFinite(item.key)) continue;
+      entries.push({ id: String(item.id), position: item.key });
+    }
+    if (!entries.length) return true;
+    const id = activeTocId(entries, position);
+    if (!id) return true;
+    const row = pane.querySelector(`[data-toc-id="${id}"]`);
+    if (!(row instanceof HTMLElement)) return false;
+    scrollIntoContainer(pane, row);
+    placeTocLine();
+    return true;
   }
 
   function placeTocLine() {
@@ -429,6 +492,11 @@
     let findController: (PDFFindController & { useRegex: boolean }) | null = null;
     let FindStatePending = -1;
     let findGen = 0;
+    let showGen = 0;
+    /** findGen that has reported PENDING since the last search(). -1 until then. */
+    let pendingStamp = -1;
+    /** True after this search has dispatched `find`, so a stale event cannot land. */
+    let findOpen = false;
     let goToken = 0;
     /** Last updatefindcontrolstate was PENDING. Match-count events have no state of their own. */
     let controlPending = false;
@@ -552,19 +620,32 @@
       else findQueue.push(fn);
     }
 
-    function showPageNumber(page: number) {
+    function showPageNumber(page: number, after?: () => void) {
       const n = Math.max(1, Math.floor(Number(page)) || 1);
       whenReady(() => {
         const view = pdfViewer as (PDFViewer & {
           currentPageNumber?: number;
           scrollPageIntoView?: (args: { pageNumber: number }) => void;
         }) | null;
-        if (!view) return;
-        if (typeof view.scrollPageIntoView === 'function') {
-          view.scrollPageIntoView({ pageNumber: n });
-          return;
+        if (view) {
+          if (typeof view.scrollPageIntoView === 'function') view.scrollPageIntoView({ pageNumber: n });
+          else view.currentPageNumber = n;
         }
-        view.currentPageNumber = n;
+        after?.();
+      });
+    }
+
+    function emitFindLand(kind: 'find' | 'match', gen: number) {
+      queueMicrotask(() => {
+        if (cancelled || gen !== findGen) return;
+        onSearchLanded?.(kind);
+      });
+    }
+
+    function emitPageLand(gen: number) {
+      queueMicrotask(() => {
+        if (cancelled || gen !== showGen) return;
+        onSearchLanded?.('page');
       });
     }
 
@@ -591,9 +672,14 @@
       return true;
     }
 
-    function revealSelectedHit(pageNumber: number, tries = 0) {
-      if (scrollSelectedHit(pageNumber)) return;
-      if (tries < 24) requestAnimationFrame(() => revealSelectedHit(pageNumber, tries + 1));
+    function revealSelectedHit(pageNumber: number, gen: number, tries = 0) {
+      if (gen !== findGen) return;
+      if (scrollSelectedHit(pageNumber)) {
+        emitFindLand('match', gen);
+        return;
+      }
+      if (tries < 24) requestAnimationFrame(() => revealSelectedHit(pageNumber, gen, tries + 1));
+      else emitFindLand('match', gen);
     }
 
     /**
@@ -610,7 +696,8 @@
       if (!pdfPageMatchesReady(progress, page)) return false;
       const target = pdfMatchTarget(progress.pageMatches, page, pageIndex);
       if (!target) {
-        showPageNumber(page);
+        const gen = findGen;
+        showPageNumber(page, () => emitFindLand('match', gen));
         return true;
       }
       // _offset is declared as null in the pdfjs types. The live object stores numbers.
@@ -624,7 +711,8 @@
       const isObj = (v: unknown) => typeof v === 'object' && v !== null;
       if (!isObj(nav._selected) || !isObj(nav._offset)) {
         // A pdf.js build without these internals: just show the page.
-        showPageNumber(page);
+        const gen = findGen;
+        showPageNumber(page, () => emitFindLand('match', gen));
         return true;
       }
       const prev = nav.selected?.pageIdx ?? nav._selected?.pageIdx ?? -1;
@@ -648,7 +736,7 @@
         preferSelected: true,
       });
       report(layer, counts.current, counts.total, false);
-      revealSelectedHit(page);
+      revealSelectedHit(page, findGen);
       return true;
     }
 
@@ -674,7 +762,7 @@
           return;
         }
         if (pdfFindSettled(findProgress()) || tries > 200) {
-          showPageNumber(page);
+          showPageNumber(page, () => emitFindLand('match', gen));
           return;
         }
         setTimeout(() => attempt(tries + 1), 100);
@@ -704,6 +792,8 @@
       search(layer, query, flags, jump) {
         const text = query.trim();
         const gen = ++findGen;
+        pendingStamp = -1;
+        findOpen = false;
         goToken += 1;
         if (!text) {
           follow = null;
@@ -716,6 +806,10 @@
         clearMarkerLayer(layer);
         whenReady(() => {
           if (gen !== findGen) return;
+          findOpen = true;
+          // report() below is the PENDING signal for this search. Stamp it now so a
+          // finder that skips a later PENDING event still counts as settled.
+          pendingStamp = gen;
           controlPending = true;
           report(layer, 0, 0, true);
           runFind(layer, false, true);
@@ -744,7 +838,8 @@
         });
       },
       showPage(page: number) {
-        showPageNumber(page);
+        const gen = ++showGen;
+        showPageNumber(page, () => emitPageLand(gen));
       },
       goToMatch(layer, page, pageIndex) {
         follow = null;
@@ -781,6 +876,14 @@
         publishMarkerLayer(layer);
       }
       if (layer === follow?.layer) maybeFollow(pending);
+      // A chosen hit lands from revealSelectedHit after that scroll. A find with
+      // no follow lands here, once, after PENDING has been seen for this search.
+      if (!findOpen) return;
+      if (pending) pendingStamp = findGen;
+      else if (pendingStamp === findGen && !follow?.started) {
+        pendingStamp = -1;
+        emitFindLand('find', findGen);
+      }
     }
 
     async function ensureEngine() {
@@ -956,6 +1059,9 @@
       markerHits.clear();
       publishMarkerLayers();
       findGen += 1;
+      showGen += 1;
+      pendingStamp = -1;
+      findOpen = false;
       goToken += 1;
       setToc([]);
       try {
@@ -1029,10 +1135,14 @@
       if (host) markerObserver.observe(host);
     }
     viewerReady = true;
+    onContentsSync?.(syncOutline);
 
     return () => {
       cancelled = true;
       reportAlive = false;
+      findGen += 1;
+      showGen += 1;
+      onContentsSync?.(null);
       loadGen += 1;
       gotoDest = null;
       pdfViewerRef = null;

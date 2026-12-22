@@ -12,7 +12,7 @@ from pathlib import Path
 
 logger = logging.getLogger("lhr.branding")
 
-APP_USER_MODEL_ID = "primalBeast.LocalHtmlReader"
+APP_USER_MODEL_ID = "LocalHtmlReader.App"
 SPLASH_TITLE = "Local HTML Reader Starting"
 WM_CLOSE = 0x0010
 

@@ -230,6 +230,16 @@ export type SideIndexController = {
   contentsElement: () => HTMLElement | null;
   /** Contents scroller scrollTop, or null when the list has no scroller of its own. */
   contentsScrollTop: () => number | null;
+  /**
+   * Heading rows in viewport Y, the pane-centre reading Y, and the list's own
+   * scroller. Null until the index is mounted. `container` is null when the
+   * list has no scroller that is separate from the main text.
+   */
+  readingToc: () => {
+    container: HTMLElement | null;
+    position: number;
+    entries: { id: string; position: number; item: HTMLElement }[];
+  } | null;
 };
 
 function scrollsOnY(el: HTMLElement, view: Window): boolean {
@@ -276,6 +286,7 @@ export function attachSideIndex(
       endZoom: () => emptyZoomResult(),
       contentsElement: () => null,
       contentsScrollTop: () => null,
+      readingToc: () => null,
     };
   }
   let disposed = false;
@@ -284,6 +295,7 @@ export function attachSideIndex(
   let zoomEnd: (token: SideIndexZoomToken | null) => SideIndexZoomResult = () => emptyZoomResult();
   let zoomContents: () => HTMLElement | null = () => null;
   let zoomScrollTop: () => number | null = () => null;
+  let readToc: SideIndexController['readingToc'] = () => null;
   const mount = () => {
     if (disposed || doc.querySelector('[data-lhr-index-ui]')) return;
     const index = chooseIndex(doc, collectPairs(doc, pageUrl));
@@ -544,6 +556,21 @@ export function attachSideIndex(
       const scroller = contentsScroller(index, doc, pairs);
       return scroller ? scroller.scrollTop : null;
     };
+    // Viewport Y, same frame as the blue line: pane centre against each
+    // heading's current top. Captured when the open/hit scroll has finished.
+    readToc = () => {
+      if (!index.isConnected) return null;
+      const position = (view.innerHeight || doc.documentElement.clientHeight) / 2;
+      const entries: { id: string; position: number; item: HTMLElement }[] = [];
+      for (let i = 0; i < pairs.length; i++) {
+        const pair = pairs[i];
+        if (!pair.link.isConnected || !pair.target.isConnected) continue;
+        const top = targetTop(pair.target);
+        if (top === null || !Number.isFinite(top)) continue;
+        entries.push({ id: `c${i}`, position: top, item: pair.link });
+      }
+      return { container: contentsScroller(index, doc, pairs), position, entries };
+    };
     frame = view.requestAnimationFrame(watch);
     onSync?.(sync);
 
@@ -553,6 +580,7 @@ export function attachSideIndex(
       frame = 0;
       zoomHold = null;
       zoomScrollTop = () => null;
+      readToc = () => null;
       marker.remove();
       onLine?.(null);
       onSync?.(null);
@@ -579,10 +607,12 @@ export function attachSideIndex(
       zoomEnd = () => emptyZoomResult();
       zoomContents = () => null;
       zoomScrollTop = () => null;
+      readToc = () => null;
     },
     beginZoom: (reuse) => (disposed ? null : zoomBegin(reuse)),
     endZoom: (token) => (disposed ? emptyZoomResult() : zoomEnd(token)),
     contentsElement: () => (disposed ? null : zoomContents()),
     contentsScrollTop: () => (disposed ? null : zoomScrollTop()),
+    readingToc: () => (disposed ? null : readToc()),
   };
 }

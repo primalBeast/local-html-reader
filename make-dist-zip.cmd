@@ -122,7 +122,7 @@ exit /b 0
 
 :zip_stage
 if not exist "%SystemRoot%\System32\tar.exe" goto :zip_powershell
-"%SystemRoot%\System32\tar.exe" -a -cf "%OUT%" -C "%STAGE%" .
+"%SystemRoot%\System32\tar.exe" -a -cf "%OUT%" -C "%STAGE%" .python-version LICENSE README.md frontend install.cmd lhr pyproject.toml scripts start-browser.vbs start-webview.vbs uv.lock
 exit /b
 
 :zip_powershell

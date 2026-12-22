@@ -161,7 +161,7 @@ def test_find_uv_never_rebuilds_path_from_registry():
     assert not re.search(r'(?i)call set "(LHR_USER_PATH|PATH)=', code)
     assert 'call :try_dir "%%~D"' in code  # each saved folder is checked on its own
 
-INCOMPLETE_COPY_MESSAGE = "This copy is incomplete. Download a fresh ZIP from GitHub."
+INCOMPLETE_COPY_MESSAGE = "This copy is incomplete. Re-extract a fresh copy of the app ZIP."
 REQUIRED_REPO_FILES = ("README.md", "pyproject.toml", "uv.lock", "lhr")
 
 
@@ -441,6 +441,69 @@ def _dist_zip_sources() -> list[str]:
         if staged:
             sources.append(staged.group(1))
     return sources
+
+
+DIST_TEXT_FILES = (
+    "README.md",
+    "install.cmd",
+    "pyproject.toml",
+    "LICENSE",
+    "start-browser.vbs",
+    "start-webview.vbs",
+    "scripts/find-uv.cmd",
+)
+
+# Top-level names :zip_stage passes to tar.exe. A trailing "." makes tar store a literal "." folder.
+DIST_ZIP_TAR_NAMES = (
+    ".python-version",
+    "LICENSE",
+    "README.md",
+    "frontend",
+    "install.cmd",
+    "lhr",
+    "pyproject.toml",
+    "scripts",
+    "start-browser.vbs",
+    "start-webview.vbs",
+    "uv.lock",
+)
+
+
+def _distributed_text_files() -> list[Path]:
+    files = [ROOT / name for name in DIST_TEXT_FILES]
+    files.extend(sorted((ROOT / "lhr").rglob("*.py")))
+    return files
+
+
+def test_distributed_files_omit_this_projects_github_repo():
+    """ZIP users must not be sent back to this project's GitHub repository."""
+    patterns = (
+        re.compile(r"primalbeast", re.IGNORECASE),
+        re.compile(r"github\.com/primalBeast"),
+        re.compile(r"ZIP from GitHub"),
+    )
+    for path in _distributed_text_files():
+        text = path.read_text(encoding="utf-8")
+        for pattern in patterns:
+            match = pattern.search(text)
+            assert match is None, f"{path.relative_to(ROOT)} contains {match.group(0)!r}"
+
+
+def test_zip_stage_lists_explicit_names_not_dot():
+    text = _text("make-dist-zip.cmd")
+    body = _label_body(text, "zip_stage", "zip_powershell")
+    tar_lines = [
+        line.strip()
+        for line in body.splitlines()
+        if "tar.exe" in line.lower() and "-cf" in line
+    ]
+    assert len(tar_lines) == 1, tar_lines
+    line = tar_lines[0]
+    assert line.startswith('"%SystemRoot%\\System32\\tar.exe" -a -cf "%OUT%" -C "%STAGE%" ')
+    names = line.split()[6:]
+    assert names == list(DIST_ZIP_TAR_NAMES)
+    assert "." not in names
+    assert not line.endswith(" .")
 
 
 def test_make_dist_zip_is_an_explicit_runtime_allowlist():

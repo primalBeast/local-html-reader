@@ -23,7 +23,7 @@ def test_branding_assets_exist():
     assert "lhr-splash.close" in text
     assert "lhr-splash.owner" in text
     assert "SINGLEINSTANCE" not in text
-    assert APP_USER_MODEL_ID == "primalBeast.LocalHtmlReader"
+    assert APP_USER_MODEL_ID == "LocalHtmlReader.App"
 
 
 def test_cmd_serve_starts_splash_before_server():

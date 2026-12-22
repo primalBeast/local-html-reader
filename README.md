@@ -18,19 +18,17 @@ daily backups.
 
 ## Requirements (summary)
 
-- **Git** — to clone this repository
 - **[uv](https://docs.astral.sh/uv/)** — installs Python 3.12+ and app dependencies
 - A modern desktop browser (Edge, Chrome, Firefox)
 - **Node.js 20+** only if you change the frontend source (production `frontend/dist` is committed)
 
 > Do **not** use system Python. Always run via `uv`. On Windows, start the app with `uv run python -m lhr`. Application Control blocks the unsigned `.venv\Scripts\lhr.exe` stub (`os error 4551`). `python.exe` is signed.
 
-## Clone and run (short version)
+## Run (short version)
+
+Open a terminal in this folder (the extracted app ZIP, or any copy of the app). Git is not required.
 
 ```powershell
-git clone https://github.com/primalBeast/local-html-reader.git
-cd local-html-reader
-
 # Install Python deps (creates .venv)
 uv sync
 
@@ -43,7 +41,7 @@ uv run python -m lhr serve --webview
 
 Then open [http://127.0.0.1:8766](http://127.0.0.1:8766) if it did not open automatically.
 
-**Windows (double-click, after cloning):**
+**Windows (double-click):**
 
 1. `install.cmd` — installs uv + app deps with `uv sync --system-certs` (`UV_SYSTEM_CERTS=1`), then checks the install. If no uv is installed it keeps its own copy in `.tools\uv\uv.exe`, and it saves each run to `install.log`
 2. `start-browser.vbs` — starts the server and opens the browser. The helper console starts minimized (restore it from the taskbar to read logs). If port 8766 is already listening, it only opens the browser.

@@ -6,12 +6,13 @@
   import PathContextMenu from './lib/PathContextMenu.svelte';
   import ProjectContextMenu from './lib/ProjectContextMenu.svelte';
   import { api, historyFromUnknown, searchFlagsFromUnknown, setApiProject, viewUrl, windowsFullPath, windowsRelPath, type DocumentHit, type Project, type Root, type SearchHistoryItem, type SearchWorker, type Settings, type TreeNode } from './lib/api';
-  import PdfViewer, { type PdfFindApi, type PdfFindLayer, type PdfMatchJump, type PdfZoomAnchor } from './lib/PdfViewer.svelte';
+  import PdfViewer, { type PdfFindApi, type PdfFindLayer, type PdfMatchJump, type PdfSearchLand, type PdfZoomAnchor } from './lib/PdfViewer.svelte';
   import { applyFinds, reveal } from './lib/pageFind';
   import HelpDialog from './lib/HelpDialog.svelte';
   import { copyImageToClipboard, copyToClipboard, selectedTextIn, wordAtPoint } from './lib/wordAtPoint';
   import { hashForSameFile, revealHash } from './lib/inPageLink';
   import { attachSideIndex, type ContentsZoomAnchor, type SideIndexController } from './lib/sideIndex';
+  import { activeTocId, scrollIntoContainer, tocOpenMark, tocOpenPlan, tocOpenReady, type TocOpenPlan } from './lib/tocSync';
   import { focusFirstMenuItem, onMenuKeydown } from './lib/menuKeys';
   import BookmarkEditor from './lib/BookmarkEditor.svelte';
   import BookmarksPanel from './lib/BookmarksPanel.svelte';
@@ -584,6 +585,14 @@
   let syncIndex = $state<(() => void) | null>(null);
   let sideIndexCtl: SideIndexController | null = null;
   let showSyncContents = $state(false);
+  /** Gate so contents sync runs only after this open's restore and search scrolls. */
+  let tocFollowKey = '';
+  let tocFollowGen = 0;
+  let tocSearchGen = 0;
+  let tocPlan: TocOpenPlan | null = null;
+  let tocSearchArm: 'find' | 'page' | 'match' | null = null;
+  let tocSearchArmGen = 0;
+  let syncPdfOutline: (() => boolean) | null = null;
   let pdfRootEl = $state<HTMLElement | null>(null);
   let heldHtml = $state<DocumentHit | null>(null);
   let iframeCopyCleanup: (() => void) | null = null;
@@ -1407,6 +1416,7 @@
       }
     }
     if (readingState === state) state.ready = true;
+    completeTocStep(state.key, 'restore');
   }
 
   // ---- highlights and statuses for the open document
@@ -1773,6 +1783,98 @@
     });
   }
 
+  function startTocFollow(key: string, opts: { restore: boolean; search: boolean }) {
+    tocFollowGen += 1;
+    tocSearchGen += 1;
+    tocFollowKey = key;
+    tocPlan = tocOpenPlan(opts);
+    tocSearchArm = null;
+    if (tocOpenReady(tocPlan)) scheduleTocFollow(key, tocFollowGen);
+  }
+
+  function cancelTocFollow() {
+    tocFollowGen += 1;
+    tocSearchGen += 1;
+    tocFollowKey = '';
+    tocPlan = null;
+    tocSearchArm = null;
+  }
+
+  function completeTocStep(key: string, step: 'restore' | 'search') {
+    if (key !== tocFollowKey || !tocPlan) return;
+    if (step === 'restore' && tocPlan.restoreDone) return;
+    if (step === 'search' && tocPlan.searchDone) return;
+    tocPlan = tocOpenMark(tocPlan, step);
+    if (tocOpenReady(tocPlan)) scheduleTocFollow(key, tocFollowGen);
+  }
+
+  /** Search scroll for this open finished, or this open never asked for one. */
+  function finishTocSearch(gen: number) {
+    if (gen !== tocSearchGen || !tocFollowKey) return;
+    completeTocStep(tocFollowKey, 'search');
+  }
+
+  function armTocSearch(kind: 'find' | 'page' | 'match') {
+    if (!tocPlan || tocPlan.searchDone || !tocFollowKey) return;
+    tocSearchArm = kind;
+    tocSearchArmGen = tocSearchGen;
+  }
+
+  function onPdfSearchLanded(kind: PdfSearchLand) {
+    if (!tocSearchArm || tocSearchArmGen !== tocSearchGen) return;
+    if (tocSearchArm === 'find' && kind !== 'find') return;
+    if (tocSearchArm === 'page' && kind !== 'page') return;
+    // 'match' is the selected hit. 'page' is the fallback that only shows that page.
+    if (tocSearchArm === 'match' && kind === 'find') return;
+    const gen = tocSearchArmGen;
+    tocSearchArm = null;
+    finishTocSearch(gen);
+  }
+
+  function onPdfContentsSync(sync: (() => boolean) | null) {
+    syncPdfOutline = sync;
+  }
+
+  function onPdfOutlineReady() {
+    if (!selected || docKey(selected) !== tocFollowKey || !tocOpenReady(tocPlan)) return;
+    applyTocFollow(tocFollowKey, tocFollowGen, 0);
+  }
+
+  function scheduleTocFollow(key: string, gen: number) {
+    // Two frames: the document scrollTop from restore or scrollIntoView is in.
+    requestAnimationFrame(() => {
+      requestAnimationFrame(() => applyTocFollow(key, gen, 0));
+    });
+  }
+
+  /**
+   * Move only the contents scroller so the heading at the landed scroll position
+   * is visible. Retries while the HTML index or PDF page boxes are still mounting.
+   */
+  function applyTocFollow(key: string, gen: number, attempt: number) {
+    if (gen !== tocFollowGen || key !== tocFollowKey || !tocOpenReady(tocPlan)) return;
+    if (selected && isPdfHit(selected) && docKey(selected) === key) {
+      const sync = syncPdfOutline;
+      if (!sync) {
+        if (attempt < 12) requestAnimationFrame(() => applyTocFollow(key, gen, attempt + 1));
+        return;
+      }
+      if (!sync() && attempt < 12) requestAnimationFrame(() => applyTocFollow(key, gen, attempt + 1));
+      return;
+    }
+    const snap = sideIndexCtl?.readingToc() ?? null;
+    if (!snap) {
+      if (attempt < 12) requestAnimationFrame(() => applyTocFollow(key, gen, attempt + 1));
+      return;
+    }
+    if (!snap.container || snap.entries.length === 0) return;
+    const id = activeTocId(snap.entries, snap.position);
+    if (!id) return;
+    const item = snap.entries.find((entry) => entry.id === id)?.item;
+    if (!item?.isConnected) return;
+    scrollIntoContainer(snap.container, item);
+  }
+
   function pdfJump(pending: NonNullable<typeof placeHit>): PdfMatchJump | null {
     if (pending.page == null || pending.pageIndex == null) return null;
     if (!(listQuery || '').trim()) return null;
@@ -1851,25 +1953,38 @@
       void openDoc(doc);
       return;
     }
+    // Already open: no reading-position restore. Wait for the hit scroll only.
+    startTocFollow(key, { restore: false, search: true });
     if (isPdfHit(doc)) {
       // Still loading: keep placeHit so onPdfReady starts the one search that selects it.
       if (openingKey === key && loadedKey !== key) return;
       const jump = placeHit ? pdfJump(placeHit) : null;
       placeHit = null;
-      if (jump) scheduleDocFind(true, 'list', jump);
-      else if (typeof hit.page === 'number') pdfApi?.showPage(hit.page);
+      if (jump) {
+        scheduleDocFind(true, 'list', jump);
+        return;
+      }
+      if (typeof hit.page === 'number' && pdfApi) {
+        pdfApi.showPage(hit.page);
+        armTocSearch('page');
+        return;
+      }
+      finishTocSearch(tocSearchGen);
       return;
     }
     const flags = searchFlagKey(treeRegex, treeMatchCase, treeWholeWord);
     if (listMarks.length && !listFinding && countedListQuery === listQuery.trim() && countedListFlags === flags) {
+      const searchGen = tocSearchGen;
       listIndex = reveal(listMarks, placeHit.index, 'list', true);
       finishPlaceHit();
+      finishTocSearch(searchGen);
       return;
     }
     scheduleDocFind(true, 'list');
   }
 
   function dropOpenDocument() {
+    cancelTocFollow();
     selected = null;
     loadedKey = null;
     openingKey = null;
@@ -1901,6 +2016,11 @@
       onUserOpenDocument();
       return;
     }
+    const fromHit = Boolean(placeHit && placeHit.key === key);
+    startTocFollow(key, {
+      restore: !fromHit,
+      search: fromHit || Boolean(listQuery.trim()),
+    });
     startReading(doc);
     selectionButton = null;
     clearTimeout(highlightStatusTimer);
@@ -2320,7 +2440,7 @@
     countedPageFlags = searchFlagKey(pageRegex, pageMatchCase, pageWholeWord);
   }
 
-  async function runAllFinds(focusList = false, gen = docFindGen) {
+  async function runAllFinds(focusList = false, gen = docFindGen, searchGen = tocSearchGen) {
     const doc = findRoot();
     if (!doc) {
       listMarks = [];
@@ -2369,6 +2489,7 @@
       pageMatchCount = 0;
       refreshHtmlMarkers();
       if (gen === docFindGen && placeHit && selected && docKey(selected) === placeHit.key) finishPlaceHit();
+      if (gen === docFindGen && iframeEl?.dataset.readyKey === docKey(selected)) finishTocSearch(searchGen);
       return;
     }
     if (gen !== docFindGen) return;
@@ -2395,10 +2516,13 @@
     }
     if (pendingIndex !== null) finishPlaceHit();
     refreshHtmlMarkers();
+    // A find against the previous document must not release this open's gate.
+    if (gen === docFindGen && iframeEl?.dataset.readyKey === docKey(selected)) finishTocSearch(searchGen);
   }
 
   function scheduleDocFind(focusList: boolean, which: 'list' | 'page' | 'both', pdfJumpTo: PdfMatchJump | null = null) {
     const gen = ++docFindGen;
+    const searchGen = tocSearchGen;
     forgetFindCounts();
     if (which === 'list' || which === 'both') {
       listFinding = Boolean(listQuery.trim());
@@ -2416,20 +2540,25 @@
     if (isPdfHit(selected) && pdfApi) {
       const runPdf = () => {
         if (gen !== docFindGen || !pdfApi) return;
+        const waiting = searchGen === tocSearchGen && Boolean(tocPlan && !tocPlan.searchDone);
         // A clicked hit must stay the list-search highlight. A page-box search
         // uses the same finder and would replace it.
         if (pdfJumpTo) {
           if (listQuery.trim()) {
             pdfApi.search('list', listQuery, { regex: treeRegex, matchCase: treeMatchCase, wholeWord: treeWholeWord }, pdfJumpTo);
+            if (waiting) armTocSearch('match');
           } else {
             pdfApi.showPage(pdfJumpTo.page);
+            if (waiting) armTocSearch('page');
             listFinding = false;
           }
           return;
         }
+        let startedFind = false;
         if (which === 'list' || which === 'both') {
           if (listQuery.trim()) {
             pdfApi.search('list', listQuery, { regex: treeRegex, matchCase: treeMatchCase, wholeWord: treeWholeWord });
+            startedFind = true;
           } else {
             pdfApi.clear('list');
             listFinding = false;
@@ -2438,11 +2567,13 @@
         if (which === 'page' || which === 'both') {
           if (pageQuery.trim()) {
             pdfApi.search('page', pageQuery, { regex: pageRegex, matchCase: pageMatchCase, wholeWord: pageWholeWord });
+            startedFind = true;
           } else {
             pdfApi.clear('page');
             pageFinding = false;
           }
         }
+        if (waiting && startedFind) armTocSearch('find');
       };
       if (!listQuery.trim() && !pageQuery.trim()) {
         runPdf();
@@ -2452,7 +2583,7 @@
       return;
     }
     const run = () => {
-      void runAllFinds(focusList, gen).finally(() => {
+      void runAllFinds(focusList, gen, searchGen).finally(() => {
         if (gen !== docFindGen) return;
         listFinding = false;
         pageFinding = false;
@@ -2662,7 +2793,11 @@
       frame.dataset.pageUrl || '',
       (sync) => {
         syncIndex = sync;
-        if (sync) showSyncContents = true;
+        if (!sync) return;
+        showSyncContents = true;
+        if (selected && docKey(selected) === tocFollowKey && tocOpenReady(tocPlan)) {
+          applyTocFollow(tocFollowKey, tocFollowGen, 0);
+        }
       },
       (box) => {
         const el = indexLineEl;
@@ -2772,9 +2907,20 @@
       scheduleDocFind(true, 'list', jump);
       return;
     }
+    const queries = Boolean(listQuery.trim() || pageQuery.trim());
     scheduleDocFind(Boolean(listQuery.trim()), 'both');
     if (placingPdf?.page) pdfApi?.showPage(placingPdf.page);
     if (placingPdf) placeHit = null;
+    // A list or page query lands from the finder. A hit page with no query lands
+    // from showPage. Neither means this open had no search scroll.
+    if (queries) return;
+    if (placingPdf?.page) {
+      armTocSearch('page');
+      return;
+    }
+    if (tocPlan && !tocPlan.searchDone && selected && docKey(selected) === tocFollowKey) {
+      finishTocSearch(tocSearchGen);
+    }
   }
 
   function onPdfPageProgress(loaded: number, total: number, src: string) {
@@ -3495,6 +3641,9 @@
               onPageProgress={onPdfPageProgress}
               onApi={onPdfApi}
               onPdfFind={onPdfFindUpdate}
+              onSearchLanded={onPdfSearchLanded}
+              onOutlineReady={onPdfOutlineReady}
+              onContentsSync={onPdfContentsSync}
               onMatchFractions={(info) => {
                 if (!selected || !isPdfHit(selected)) return;
                 if (info.layer === 'list') pdfListFractions = info.fractions;

@@ -55,7 +55,7 @@ if not exist "lhr\cli.py" set MISSING=%MISSING% lhr
 if not exist "frontend\dist\index.html" set MISSING=%MISSING% frontend\dist\index.html
 if defined MISSING (
   call :say "[FAIL] Missing:%MISSING%"
-  call :say "This copy is incomplete. Download a fresh ZIP from GitHub."
+  call :say "This copy is incomplete. Re-extract a fresh copy of the app ZIP."
   set "FAILED=1"
   goto :summary
 )
