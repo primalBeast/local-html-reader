@@ -139,7 +139,7 @@ exit /b
 
 :zip_powershell
 echo [WARN] %SystemRoot%\System32\tar.exe is missing. Using Compress-Archive.
-powershell -NoProfile -NonInteractive -Command "Compress-Archive -LiteralPath (Join-Path $env:STAGE '*') -DestinationPath $env:OUT -Force"
+powershell -NoProfile -NonInteractive -Command "Compress-Archive -LiteralPath (Get-ChildItem -Force -LiteralPath $env:STAGE).FullName -DestinationPath $env:OUT -Force"
 exit /b
 
 :cleanup

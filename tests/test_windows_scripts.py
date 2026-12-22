@@ -457,6 +457,8 @@ def test_make_dist_zip_is_an_explicit_runtime_allowlist():
     assert r"%SystemRoot%\System32\tar.exe" in code
     assert "-a -cf" in code
     assert "Compress-Archive" in code
+    assert "Get-ChildItem -Force -LiteralPath $env:STAGE" in code
+    assert "Join-Path $env:STAGE '*'" not in code
     assert "git " not in code
 
     assert 'if not exist "frontend\\dist\\index.html"' in code
