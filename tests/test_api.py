@@ -62,15 +62,6 @@ def test_text_file_is_listed_and_rendered(client: TestClient, docs_tree: dict[st
     assert {d["rel"] for d in hits} == {"notes.txt"}
 
 
-def test_side_by_side_page(client: TestClient):
-    r = client.get("/side-by-side.html")
-    assert r.status_code == 200
-    assert b"<iframe" in r.content
-    assert r.headers.get("x-frame-options") == "SAMEORIGIN"
-    spa = client.get("/")
-    assert spa.headers.get("x-frame-options") == "SAMEORIGIN"
-
-
 def test_mjs_assets_are_javascript(client: TestClient):
     import mimetypes
 

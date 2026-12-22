@@ -48,8 +48,6 @@ call :require "start-webview.cmd"
 if errorlevel 1 exit /b 1
 call :require "start-webview.vbs"
 if errorlevel 1 exit /b 1
-call :require "side-by-side.html"
-if errorlevel 1 exit /b 1
 call :require "scripts\find-uv.cmd"
 if errorlevel 1 exit /b 1
 call :require "scripts\minimize-console.ps1"
@@ -113,8 +111,6 @@ if errorlevel 1 exit /b 1
 call :copy_one "start-webview.cmd" "%STAGE%"
 if errorlevel 1 exit /b 1
 call :copy_one "start-webview.vbs" "%STAGE%"
-if errorlevel 1 exit /b 1
-call :copy_one "side-by-side.html" "%STAGE%"
 if errorlevel 1 exit /b 1
 mkdir "%STAGE%\scripts"
 if errorlevel 1 exit /b 1

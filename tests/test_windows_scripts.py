@@ -476,7 +476,6 @@ def test_make_dist_zip_is_an_explicit_runtime_allowlist():
         "start.vbs",
         "start-webview.cmd",
         "start-webview.vbs",
-        "side-by-side.html",
         r"scripts\find-uv.cmd",
         r"scripts\minimize-console.ps1",
         "lhr",
@@ -485,7 +484,7 @@ def test_make_dist_zip_is_an_explicit_runtime_allowlist():
     # install.cmd refuses to run when any of these repo files are absent.
     for required in ("README.md", "pyproject.toml", "uv.lock", r"lhr\cli.py", r"frontend\dist\index.html"):
         assert required in code
-    assert "side-by-side.html" in (ROOT / "lhr" / "app.py").read_text(encoding="utf-8")
+    assert "side-by-side.html" not in text
 
     for banned in (
         ".git\\",
