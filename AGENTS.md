@@ -3,7 +3,7 @@
 ## Tooling
 
 - Use **uv only** for Python. Never system Python (`python`, `py`, `pip`).
-- Commands: `uv sync`, `uv sync --extra dev`, `uv run lhr …`, `uv run pytest`.
+- Commands: `uv sync`, `uv sync --extra dev`, `uv run python -m lhr …`, `uv run pytest`.
 - Shell is **PowerShell** on Windows.
 - **GitHub MCP**, not `gh` CLI (not installed on this machine).
 
@@ -23,9 +23,10 @@
 
 ## Windows
 
-- `install.cmd` / `start.cmd` / `start.vbs` are double-click entrypoints. `start-webview.cmd` / `start-webview.vbs` open a WebView2 window (`uv run lhr serve --webview`).
+- `install.cmd` / `start.cmd` / `start.vbs` are double-click entrypoints. `start-webview.cmd` / `start-webview.vbs` open a WebView2 window (`uv run python -m lhr serve --webview`).
+- Launch with `uv run python -m lhr …`. Windows Application Control blocks the unsigned `.venv\Scripts\lhr.exe` stub (`os error 4551`). `python.exe` is signed.
 - Refresh PATH for `%USERPROFILE%\.local\bin` (uv) before calling `uv`.
-- `install.cmd` uses `uv sync --native-tls` / `UV_NATIVE_TLS=1` (works on home PCs too).
+- `install.cmd` uses `uv sync --system-certs` / `UV_SYSTEM_CERTS=1` (works on home PCs too). `--native-tls` and `UV_NATIVE_TLS` are deprecated.
 
 ## GitHub
 

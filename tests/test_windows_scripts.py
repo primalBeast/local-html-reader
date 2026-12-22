@@ -3,7 +3,10 @@ so they pin the rules that broke install.cmd on Nov 18 2026."""
 
 from __future__ import annotations
 
+import os
 import re
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -155,7 +158,7 @@ REQUIRED_REPO_FILES = ("README.md", "pyproject.toml", "uv.lock", "lhr")
 def test_install_checks_required_repo_files_before_uv_sync():
     text = _text("install.cmd")
     check_end = text.index("[OK]   repo files present")
-    sync_at = text.index('"%UV_EXE%" sync --native-tls')
+    sync_at = text.index('"%UV_EXE%" sync --system-certs')
     assert check_end < sync_at
     check = text[:check_end]
     assert 'if not exist "README.md"' in check
@@ -181,10 +184,48 @@ def test_install_does_not_assume_a_git_clone():
     assert "Git is not required to install from a ZIP or a folder copy." in text
 
 
-def test_install_keeps_native_tls():
+def test_install_uses_system_certs():
     text = _text("install.cmd")
-    assert "sync --native-tls" in text
-    assert "--system-certs" not in text
+    assert 'set "UV_SYSTEM_CERTS=1"' in text
+    assert "--system-certs" in text
+    assert "UV_NATIVE_TLS" not in text
+    assert "--native-tls" not in text
+
+
+@pytest.mark.parametrize("name", ["install.cmd", "start.cmd", "start-webview.cmd"])
+def test_launchers_use_python_module_not_lhr_exe(name):
+    """Application Control blocks unsigned .venv\\Scripts\\lhr.exe (os error 4551)."""
+    text = _text(name)
+    assert "python -m lhr" in text
+    assert "run lhr " not in text
+
+
+def test_python_m_lhr_invokes_cli_main():
+    """`python -m lhr` must call lhr.cli.main through the signed interpreter."""
+    code = (
+        "import runpy\n"
+        "from unittest.mock import patch\n"
+        "with patch('lhr.cli.main', return_value=0) as main:\n"
+        "    try:\n"
+        "        runpy.run_module('lhr', run_name='__main__')\n"
+        "    except SystemExit as exc:\n"
+        "        assert exc.code == 0, exc.code\n"
+        "    else:\n"
+        "        raise SystemExit('python -m lhr did not exit')\n"
+        "    assert main.call_count == 1\n"
+        "    assert main.call_args.args == ()\n"
+        "    assert main.call_args.kwargs == {}\n"
+    )
+    env = os.environ.copy()
+    env["PYTHONPATH"] = str(ROOT) + os.pathsep + env.get("PYTHONPATH", "")
+    result = subprocess.run(
+        [sys.executable, "-c", code],
+        cwd=ROOT,
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
 
 
 def _label_body(text: str, start: str, end: str) -> str:
@@ -214,7 +255,7 @@ def test_install_falls_back_when_application_control_blocks_uv_python():
 
     # A non-4551 failure still uses the original message and summary exit.
     main = text[: re.search(r"(?m)^:say\b", text).start()]
-    assert 'call :run "%UV_EXE%" sync --native-tls' in main
+    assert 'call :run "%UV_EXE%" sync --system-certs' in main
     assert "call :uv_sync_app_control" in main
     assert 'call :say "[FAIL] uv sync failed."' in main
     assert main.index("call :uv_sync_app_control") < main.index('call :say "[FAIL] uv sync failed."')
@@ -285,11 +326,12 @@ def test_install_falls_back_when_application_control_blocks_uv_python():
     assert 'if exist ".venv" rd /s /q ".venv"' in retry
     assert 'set "UV_PYTHON_DOWNLOADS=never"' in retry
     assert (
-        'call :run "%UV_EXE%" sync --native-tls --python-preference only-system --python "%SIGNED_PYTHON%"'
+        'call :run "%UV_EXE%" sync --system-certs --python-preference only-system --python "%SIGNED_PYTHON%"'
         in retry
     )
     assert retry.index('set "UV_PYTHON_DOWNLOADS=never"') < retry.index("--python-preference only-system")
-    assert "--system-certs" not in retry
+    assert "--native-tls" not in retry
+    assert "UV_NATIVE_TLS" not in retry
 
     failed = _label_body(text, "uv_sync_system_failed", "uv_sync_need_python_org")
     assert 'set "UV_PYTHON_DOWNLOADS="' in failed

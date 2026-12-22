@@ -51,7 +51,8 @@ echo.
 echo http://127.0.0.1:8766
 echo.
 
-"%UV_EXE%" run lhr serve --open
+rem Use python -m lhr. Application Control blocks the unsigned lhr.exe stub (os error 4551).
+"%UV_EXE%" run python -m lhr serve --open
 set "RC=%ERRORLEVEL%"
 echo.
 if not "%RC%"=="0" (

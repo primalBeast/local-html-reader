@@ -23,7 +23,7 @@ daily backups.
 - A modern desktop browser (Edge, Chrome, Firefox)
 - **Node.js 20+** only if you change the frontend source (production `frontend/dist` is committed)
 
-> Do **not** use system Python. Always run via `uv`.
+> Do **not** use system Python. Always run via `uv`. On Windows, start the app with `uv run python -m lhr`. Application Control blocks the unsigned `.venv\Scripts\lhr.exe` stub (`os error 4551`). `python.exe` is signed.
 
 ## Clone and run (short version)
 
@@ -35,17 +35,17 @@ cd local-html-reader
 uv sync
 
 # Start the local server and open the browser
-uv run lhr serve --open
+uv run python -m lhr serve --open
 
 # Windows: same server, WebView2 window instead of a browser tab
-uv run lhr serve --webview
+uv run python -m lhr serve --webview
 ```
 
 Then open [http://127.0.0.1:8766](http://127.0.0.1:8766) if it did not open automatically.
 
 **Windows (double-click, after cloning):**
 
-1. `install.cmd` — installs uv + app deps, then checks the install. If no uv is installed it keeps its own copy in `.tools\uv\uv.exe`, and it saves each run to `install.log`
+1. `install.cmd` — installs uv + app deps with `uv sync --system-certs` (`UV_SYSTEM_CERTS=1`), then checks the install. If no uv is installed it keeps its own copy in `.tools\uv\uv.exe`, and it saves each run to `install.log`
 2. `start.cmd` (or `start.vbs`) — starts the server and opens the browser (`start.vbs` hides the console)
 3. `start-webview.cmd` (or `start-webview.vbs`) — same server in a WebView2 window; the helper console starts minimized (open it from the taskbar to read logs). Run it again for a second window; each window can have a different project open. It writes `webview.log` next to the script. GPU drawing is off by default (a black window on managed laptops); set `LHR_WEBVIEW_GPU=1` to turn it on.
 
@@ -53,7 +53,7 @@ If you ever see `ModuleNotFoundError: No module named 'lhr'`:
 
 ```powershell
 uv sync --reinstall
-uv run lhr doctor
+uv run python -m lhr doctor
 ```
 
 ### First run
@@ -78,18 +78,18 @@ Override with:
 
 ```powershell
 $env:LHR_DATA_DIR = "$HOME\MyHtmlReaderData"
-uv run lhr serve --open
+uv run python -m lhr serve --open
 ```
 
-or `uv run lhr serve --data-dir path\to\data`.
+or `uv run python -m lhr serve --data-dir path\to\data`.
 
 ### CLI
 
 ```powershell
-uv run lhr serve --open          # start server (127.0.0.1:8766)
-uv run lhr serve --webview       # start server + WebView2 window (Windows)
-                                 # Reload: F5  Fullscreen: F11
-uv run lhr doctor                # diagnose install
+uv run python -m lhr serve --open          # start server (127.0.0.1:8766)
+uv run python -m lhr serve --webview       # start server + WebView2 window (Windows)
+                                           # Reload: F5  Fullscreen: F11
+uv run python -m lhr doctor                # diagnose install
 ```
 
 ## Frontend development
@@ -104,7 +104,7 @@ npm run dev          # Vite on :5173, proxies /api and /health to :8766
 In another terminal:
 
 ```powershell
-uv run lhr serve --reload   # enables CORS for Vite
+uv run python -m lhr serve --reload   # enables CORS for Vite
 ```
 
 Build and commit the production bundle (required for clone-and-run):

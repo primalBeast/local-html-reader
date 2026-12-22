@@ -23,7 +23,7 @@ call :say ""
 
 set "FAILED=0"
 rem Corporate laptops often need the Windows certificate store (not webpki).
-set "UV_NATIVE_TLS=1"
+set "UV_SYSTEM_CERTS=1"
 if not defined SystemRoot set "SystemRoot=C:\Windows"
 rem A damaged prompt can lose PATHEXT or System32. Put back what this script needs.
 if not defined PATHEXT set "PATHEXT=.COM;.EXE;.BAT;.CMD"
@@ -62,10 +62,10 @@ if defined MISSING (
 call :say "[OK]   repo files present"
 call :say ""
 
-call :say "[..] Installing Python 3.12+ and app dependencies with uv sync --native-tls"
+call :say "[..] Installing Python 3.12+ and app dependencies with uv sync --system-certs"
 call :say "     This can take a few minutes the first time."
 set "STEP=uv sync"
-call :run "%UV_EXE%" sync --native-tls
+call :run "%UV_EXE%" sync --system-certs
 if not errorlevel 1 goto :uv_sync_ok
 call :uv_sync_app_control
 if not errorlevel 1 goto :uv_sync_ok
@@ -115,7 +115,8 @@ call :say ""
 
 call :say "[..] lhr doctor"
 set "STEP=lhr doctor"
-call :run "%UV_EXE%" run lhr doctor
+rem Use python -m lhr. Application Control blocks the unsigned lhr.exe stub (os error 4551).
+call :run "%UV_EXE%" run python -m lhr doctor
 if errorlevel 1 (
   call :say "[FAIL] lhr doctor failed."
   set "FAILED=1"
@@ -441,7 +442,7 @@ if exist ".venv" rd /s /q ".venv"
 call :say "     Retrying with UV_PYTHON_DOWNLOADS=never and the signed Python."
 set "UV_PYTHON_DOWNLOADS=never"
 set "STEP=uv sync system python"
-call :run "%UV_EXE%" sync --native-tls --python-preference only-system --python "%SIGNED_PYTHON%"
+call :run "%UV_EXE%" sync --system-certs --python-preference only-system --python "%SIGNED_PYTHON%"
 if errorlevel 1 goto :uv_sync_system_failed
 set "UV_PYTHON_DOWNLOADS="
 call :say "[OK]   uv sync finished with the signed Python."

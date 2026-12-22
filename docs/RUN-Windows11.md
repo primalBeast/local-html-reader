@@ -26,10 +26,10 @@ The app package lives at the repo root (`lhr\cli.py`). Reinstall from a fresh pu
 ```powershell
 git pull
 uv sync --reinstall
-uv run lhr serve --open
+uv run python -m lhr serve --open
 ```
 
-Fallback — run as a module with PYTHONPATH set to the repo root:
+If import still fails, set PYTHONPATH to the repo root:
 
 ```powershell
 $env:PYTHONPATH = (Get-Location).Path
@@ -109,12 +109,13 @@ git pull
 
 ## 4. Install the app (Python deps)
 
-Easiest: double-click **`install.cmd`** in the repo folder. It installs **uv** if needed, runs `uv sync`, and checks that the app and UI bundle are present.
+Easiest: double-click **`install.cmd`** in the repo folder. It installs **uv** if needed, sets `UV_SYSTEM_CERTS=1`, runs `uv sync --system-certs` so uv uses the Windows certificate store, and checks that the app and UI bundle are present.
 
 Or from the project root in PowerShell:
 
 ```powershell
-uv sync
+$env:UV_SYSTEM_CERTS = "1"
+uv sync --system-certs
 ```
 
 This creates a `.venv` folder and installs FastAPI, uvicorn, and the rest of the backend.
@@ -122,8 +123,10 @@ This creates a `.venv` folder and installs FastAPI, uvicorn, and the rest of the
 Optional health check:
 
 ```powershell
-uv run lhr doctor
+uv run python -m lhr doctor
 ```
+
+Use `uv run python -m lhr` for every command. `uv run lhr` starts `.venv\Scripts\lhr.exe`, and Application Control blocks that unsigned stub (`os error 4551`). `python.exe` is signed.
 
 ---
 
@@ -136,7 +139,7 @@ Easiest: double-click **`start.cmd`**. It starts the server and opens the browse
 **WebView2 window (no browser tab):** double-click **`start-webview.vbs`** (no console flash) or **`start-webview.cmd`**. The helper console is **minimized** to the taskbar; restore **Local HTML Reader** there to read logs. Or:
 
 ```powershell
-uv run lhr serve --webview
+uv run python -m lhr serve --webview
 ```
 
 That is the same local server. Close the WebView2 window to stop (if this process started the server). `--open` still opens Edge/Chrome as before. Do not pass both; `--webview` wins.
@@ -146,7 +149,7 @@ The WebView2 window has no Windows title bar. Resize from the outer edges. Minim
 Or browser mode:
 
 ```powershell
-uv run lhr serve --open
+uv run python -m lhr serve --open
 ```
 
 - Server binds to **http://127.0.0.1:8766** (local only)
@@ -162,9 +165,9 @@ Double-click **`start.cmd`** / **`start.vbs`** (browser) or **`start-webview.cmd
 
 ```powershell
 cd D:\dev\doc-reader   # your clone path
-uv run lhr serve --open
+uv run python -m lhr serve --open
 # or
-uv run lhr serve --webview
+uv run python -m lhr serve --webview
 ```
 
 ---
@@ -195,7 +198,7 @@ Optional override (PowerShell session):
 
 ```powershell
 $env:LHR_DATA_DIR = "$HOME\MyHtmlReaderData"
-uv run lhr serve --open
+uv run python -m lhr serve --open
 ```
 
 ---
@@ -216,7 +219,7 @@ Only needed if you change files under `frontend\src\`.
    cd ..
    ```
 
-3. Restart `uv run lhr serve --open`.
+3. Restart `uv run python -m lhr serve --open`.
 
 ---
 
@@ -225,6 +228,7 @@ Only needed if you change files under `frontend\src\`.
 | Problem | What to try |
 |---------|-------------|
 | `No module named 'lhr.cli'` | `git pull` then `uv sync --reinstall` |
+| `os error 4551` (Application Control blocked `lhr.exe`) | Run `uv run python -m lhr …`, or double-click `install.cmd` / `start.cmd` (they already do) |
 | `uv` not recognized | Double-click `install.cmd`, or close and reopen Terminal; confirm with `uv --version` |
 | Port already in use | `netstat -ano \| findstr :8766` then `taskkill /PID <pid> /F` |
 | Blank or old UI | Hard refresh in Edge: **Ctrl+Shift+R** |
