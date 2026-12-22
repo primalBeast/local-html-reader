@@ -38,7 +38,9 @@ If uvExe = "" Then
 End If
 
 StartSplash
-rc = RunMinimized(ServerCommand())
+' Quotes keep a uv.exe path that contains spaces as one program. No cmd.exe wrapper.
+' LHR_WEBVIEW_LOG is already on this process, so the child inherits it.
+rc = sh.Run("""" & uvExe & """ run python -m lhr serve --webview", SW_SHOWMINNOACTIVE, True)
 LogLine "start-webview.vbs: app exited with code " & rc
 If rc <> 0 Then
   MsgBox "Local HTML Reader failed to start (code " & rc & ")." & vbCrLf & _
@@ -51,51 +53,210 @@ Function AppInstalled()
 End Function
 
 Function FindUv()
-  ' One hidden cmd.exe /v:on /c. Delayed !UV_EXE! expands after find-uv.cmd sets it.
-  ' A plain %UV_EXE% on that same line would expand before the call ran.
-  Dim finder, outPath, inner, cmd, ts, line
+  ' Same places scripts\find-uv.cmd checks when it is called with no "deep" argument.
+  ' Resolved here so the launcher does not shell out or parse a temp file.
+  Dim found
   FindUv = ""
-  line = ""
-  finder = dir & "\scripts\find-uv.cmd"
-  If Not fso.FileExists(finder) Then Exit Function
-  outPath = TempDir() & "\lhr-find-uv-" & fso.GetTempName
-  inner = "if not defined SystemRoot set " & q & "SystemRoot=C:\Windows" & q
-  inner = inner & "& if not defined PATHEXT set " & q & "PATHEXT=.COM;.EXE;.BAT;.CMD" & q
-  inner = inner & "& set " & q & "PATH=!SystemRoot!\System32;!SystemRoot!\System32\WindowsPowerShell\v1.0;!PATH!" & q
-  inner = inner & "& call " & q & finder & q
-  inner = inner & "& > " & q & outPath & q & " echo UV_EXE=!UV_EXE!"
-  cmd = "cmd.exe /v:on /c " & q & inner & q
-  sh.Run cmd, SW_HIDE, True
-  If fso.FileExists(outPath) Then
-    Set ts = fso.OpenTextFile(outPath, 1, False)
-    If Not ts.AtEndOfStream Then line = ts.ReadLine
-    ts.Close
+  found = TryUvFile(dir & "\.tools\uv\uv.exe")
+  If found <> "" Then
+    FindUv = found
+    Exit Function
   End If
-  DeleteIfExists outPath
-  If Left(line, 7) = "UV_EXE=" Then line = Trim(Mid(line, 8)) Else line = ""
-  If line <> "" Then
-    If fso.FileExists(line) Then FindUv = line
+  found = FirstUvOnPath(ReadProcessPath(), False)
+  If found <> "" Then
+    FindUv = found
+    Exit Function
   End If
+  found = TryUvFile(sh.ExpandEnvironmentStrings("%USERPROFILE%\.local\bin\uv.exe"))
+  If found <> "" Then
+    FindUv = found
+    Exit Function
+  End If
+  found = TryUvFile(sh.ExpandEnvironmentStrings("%USERPROFILE%\.cargo\bin\uv.exe"))
+  If found <> "" Then
+    FindUv = found
+    Exit Function
+  End If
+  found = TryUvFile(sh.ExpandEnvironmentStrings("%LOCALAPPDATA%\Microsoft\WinGet\Links\uv.exe"))
+  If found <> "" Then
+    FindUv = found
+    Exit Function
+  End If
+  found = TryUvFile(sh.ExpandEnvironmentStrings("%ProgramFiles%\WinGet\Links\uv.exe"))
+  If found <> "" Then
+    FindUv = found
+    Exit Function
+  End If
+  found = FirstUvInWinGetPackages(sh.ExpandEnvironmentStrings("%LOCALAPPDATA%\Microsoft\WinGet\Packages"))
+  If found <> "" Then
+    FindUv = found
+    Exit Function
+  End If
+  found = FirstUvInWinGetPackages(sh.ExpandEnvironmentStrings("%ProgramFiles%\WinGet\Packages"))
+  If found <> "" Then
+    FindUv = found
+    Exit Function
+  End If
+  ' Saved user Path, only after the places above. Never copied onto PATH.
+  found = FirstUvOnPath(ReadUserPath(), True)
+  If found <> "" Then FindUv = found
 End Function
 
-Function ServerCommand()
-  Dim inner
-  inner = "cd /d " & q & dir & q
-  inner = inner & "& title Local HTML Reader"
-  inner = inner & "& set " & q & "LHR_WEBVIEW_LOG=" & logPath & q
-  inner = inner & "& echo Starting the local server in a WebView2 window, not a browser tab."
-  inner = inner & "& echo Close the app window to stop. You can still use start-browser.vbs for the browser."
-  inner = inner & "& echo This console is minimized. Restore Local HTML Reader from the taskbar for logs."
-  inner = inner & "& echo http://127.0.0.1:8766"
-  ' Full path to uv.exe, then python -m lhr. Never the unsigned lhr.exe stub.
-  inner = inner & "& " & q & uvExe & q & " run python -m lhr serve --webview"
-  ServerCommand = inner
+Function ReadProcessPath()
+  Dim value
+  ReadProcessPath = ""
+  value = ""
+  On Error Resume Next
+  value = sh.Environment("PROCESS")("PATH")
+  If Err.Number <> 0 Then
+    Err.Clear
+    value = ""
+  End If
+  On Error GoTo 0
+  If value = "" Then
+    value = sh.ExpandEnvironmentStrings("%PATH%")
+    If value = "%PATH%" Then value = ""
+  End If
+  ReadProcessPath = value
 End Function
 
-Function RunMinimized(inner)
-  Dim cmd
-  cmd = "cmd.exe /c " & q & inner & q
-  RunMinimized = sh.Run(cmd, SW_SHOWMINNOACTIVE, True)
+Function ReadUserPath()
+  Dim raw
+  ReadUserPath = ""
+  raw = ""
+  On Error Resume Next
+  raw = sh.RegRead("HKCU\Environment\Path")
+  If Err.Number <> 0 Then
+    Err.Clear
+    On Error GoTo 0
+    Exit Function
+  End If
+  If IsNull(raw) Or IsEmpty(raw) Or IsArray(raw) Then
+    On Error GoTo 0
+    Exit Function
+  End If
+  raw = CStr(raw)
+  If Err.Number <> 0 Then
+    Err.Clear
+    On Error GoTo 0
+    Exit Function
+  End If
+  On Error GoTo 0
+  ReadUserPath = raw
+End Function
+
+Function FirstUvOnPath(pathText, doExpand)
+  Dim parts, i, folder, found
+  FirstUvOnPath = ""
+  If pathText = "" Then Exit Function
+  parts = Split(pathText, ";")
+  For i = 0 To UBound(parts)
+    folder = NormalizeDir(parts(i), doExpand)
+    If folder <> "" Then
+      found = TryUvFile(folder & "\uv.exe")
+      If found <> "" Then
+        FirstUvOnPath = found
+        Exit Function
+      End If
+    End If
+  Next
+End Function
+
+Function NormalizeDir(raw, doExpand)
+  Dim folder
+  NormalizeDir = ""
+  folder = Trim(raw)
+  If folder = "" Then Exit Function
+  If Left(folder, 1) = Chr(34) Then
+    folder = Mid(folder, 2)
+    If folder <> "" Then
+      If Right(folder, 1) = Chr(34) Then folder = Left(folder, Len(folder) - 1)
+    End If
+    folder = Trim(folder)
+  End If
+  If folder = "" Then Exit Function
+  If doExpand Then folder = sh.ExpandEnvironmentStrings(folder)
+  If folder = "" Then Exit Function
+  If Right(folder, 1) = "\" Then
+    If Len(folder) < 2 Then Exit Function
+    folder = Left(folder, Len(folder) - 1)
+  End If
+  If folder = "" Then Exit Function
+  NormalizeDir = folder
+End Function
+
+Function TryUvFile(filePath)
+  Dim exists
+  TryUvFile = ""
+  If filePath = "" Then Exit Function
+  exists = False
+  On Error Resume Next
+  exists = fso.FileExists(filePath)
+  If Err.Number <> 0 Then
+    Err.Clear
+    exists = False
+  End If
+  On Error GoTo 0
+  If exists Then TryUvFile = filePath
+End Function
+
+Function FirstUvInWinGetPackages(packagesDir)
+  ' One folder of astral-sh.uv*, then uv.exe in that folder or one child folder.
+  Dim folder, subf, found
+  FirstUvInWinGetPackages = ""
+  If packagesDir = "" Then Exit Function
+  Set folder = Nothing
+  On Error Resume Next
+  If Not fso.FolderExists(packagesDir) Then
+    Err.Clear
+    On Error GoTo 0
+    Exit Function
+  End If
+  Set folder = fso.GetFolder(packagesDir)
+  If Err.Number <> 0 Then
+    Err.Clear
+    On Error GoTo 0
+    Exit Function
+  End If
+  On Error GoTo 0
+  If folder Is Nothing Then Exit Function
+  For Each subf In folder.SubFolders
+    If LCase(Left(subf.Name, 12)) = "astral-sh.uv" Then
+      found = TryUvFile(subf.Path & "\uv.exe")
+      If found <> "" Then
+        FirstUvInWinGetPackages = found
+        Exit Function
+      End If
+      found = UvInChildFolders(subf)
+      If found <> "" Then
+        FirstUvInWinGetPackages = found
+        Exit Function
+      End If
+    End If
+  Next
+End Function
+
+Function UvInChildFolders(parentFolder)
+  ' On Error around For Each can spin forever, so only the collection lookup is guarded.
+  Dim subs, child, found
+  UvInChildFolders = ""
+  Set subs = Nothing
+  On Error Resume Next
+  Set subs = parentFolder.SubFolders
+  If Err.Number <> 0 Then
+    Err.Clear
+    On Error GoTo 0
+    Exit Function
+  End If
+  On Error GoTo 0
+  If subs Is Nothing Then Exit Function
+  For Each child In subs
+    found = TryUvFile(child.Path & "\uv.exe")
+    If found <> "" Then
+      UvInChildFolders = found
+      Exit Function
+    End If
+  Next
 End Function
 
 Sub StartSplash()
@@ -128,20 +289,4 @@ Sub LogLine(text)
   Set ts = fso.OpenTextFile(logPath, 8, True)
   ts.WriteLine text
   ts.Close
-End Sub
-
-Function TempDir()
-  Dim temp
-  temp = sh.ExpandEnvironmentStrings("%TEMP%")
-  If temp = "" Or temp = "%TEMP%" Then temp = sh.ExpandEnvironmentStrings("%TMP%")
-  If temp = "" Or temp = "%TMP%" Then temp = "C:\Windows\Temp"
-  TempDir = temp
-End Function
-
-Sub DeleteIfExists(path)
-  If fso.FileExists(path) Then
-    On Error Resume Next
-    fso.DeleteFile path, True
-    On Error GoTo 0
-  End If
 End Sub

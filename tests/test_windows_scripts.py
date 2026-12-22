@@ -528,7 +528,10 @@ def test_vbs_launcher_uses_crlf_and_option_explicit(name):
     text = _text(name)
     assert "Option Explicit" in text
     assert re.search(r"(?m)^Const SW_SHOWMINNOACTIVE = 7\r?$", text)
-    assert "sh.Run(cmd, SW_SHOWMINNOACTIVE, True)" in text
+    assert re.search(
+        r'sh\.Run\("""" & uvExe & """ run python -m lhr serve --(open|webview)", SW_SHOWMINNOACTIVE, True\)',
+        text,
+    )
 
 
 @pytest.mark.parametrize("name", VBS_FILES)
@@ -538,9 +541,10 @@ def test_vbs_launchers_are_self_contained(name):
     assert "start.cmd" not in text
     assert "start-webview.cmd" not in text
     assert "minimize-console.ps1" not in text
-    assert r"scripts\find-uv.cmd" in code
-    assert "cmd.exe /v:on /c" in code
-    assert "PATHEXT=.COM;.EXE;.BAT;.CMD" in code
+    # uv.exe is resolved in VBScript. find-uv.cmd stays for install.cmd only.
+    assert "find-uv.cmd" not in code
+    assert "cmd.exe /v:on" not in code.lower()
+    assert "lhr-find-uv-" not in code
     assert "python -m lhr" in code
     assert "run lhr" not in text
     assert r"\.venv" in code
@@ -634,3 +638,156 @@ def test_start_webview_vbs_keeps_splash_and_log():
     # A second window is allowed. Only the browser launcher treats :8766 as "already running".
     assert "LISTENING" not in code
     assert "netstat.exe" not in code
+
+
+_UV_RESOLVER_FUNCTIONS = (
+    "FindUv",
+    "ReadProcessPath",
+    "ReadUserPath",
+    "FirstUvOnPath",
+    "NormalizeDir",
+    "TryUvFile",
+    "FirstUvInWinGetPackages",
+    "UvInChildFolders",
+)
+
+
+def _vbs_function(code: str, name: str) -> str:
+    marker = f"Function {name}("
+    start = code.index(marker)
+    end = code.index("End Function", start)
+    return code[start : end + len("End Function")]
+
+
+def _cmd_exe_payloads(code: str) -> list[str]:
+    """Blocks that build a cmd.exe command, quotes included."""
+    lines = code.splitlines()
+    payloads: list[str] = []
+    buf: list[str] = []
+    active = False
+    for line in lines:
+        stripped = line.strip()
+        starts_build = bool(re.match(r"(?i)(inner|cmd)\s*=", stripped))
+        has_cmd = "cmd.exe" in stripped.lower()
+        if starts_build or (active and stripped.lower().startswith("inner")):
+            active = True
+            buf.append(stripped)
+            continue
+        if active and has_cmd:
+            buf.append(stripped)
+            payloads.append("\n".join(buf))
+            buf = []
+            active = False
+            continue
+        if active:
+            if any("cmd.exe" in part.lower() for part in buf):
+                payloads.append("\n".join(buf))
+            buf = []
+            active = False
+        if has_cmd:
+            payloads.append(stripped)
+    if buf and any("cmd.exe" in part.lower() for part in buf):
+        payloads.append("\n".join(buf))
+    return payloads
+
+
+def _has_unparenthesized_if_and(text: str) -> bool:
+    """cmd.exe treats every `&` after an unparenthesized `if` as part of that if."""
+    for match in re.finditer(r"(?i)\bif\b", text):
+        rest = text[match.end() :]
+        for ch in rest:
+            if ch in "\r\n)":
+                break
+            if ch == "&":
+                return True
+    return False
+
+
+@pytest.mark.parametrize("name", VBS_FILES)
+def test_vbs_resolves_uv_without_cmd_or_find_uv(name):
+    """The old launcher ran `if not defined SystemRoot ... & call find-uv.cmd`.
+
+    cmd.exe skips that whole `&` chain when SystemRoot is already set, so uv.exe
+    was reported missing. Both launchers now search in VBScript.
+    """
+    text = _text(name)
+    code = _vbs_code(name)
+    assert "find-uv.cmd" not in code
+    assert "cmd.exe /v:on" not in code.lower()
+    assert "lhr-find-uv-" not in code
+    assert "UV_EXE=" not in code
+    for block in _cmd_exe_payloads(code):
+        payload = "".join(re.findall(r'"([^"]*)"', block))
+        assert not _has_unparenthesized_if_and(payload), block
+        assert not _has_unparenthesized_if_and(block), block
+        assert "find-uv.cmd" not in block
+        assert "uv.exe" not in payload.lower()
+
+    body = _vbs_function(code, "FindUv")
+    markers = [
+        r"\.tools\uv\uv.exe",
+        "ReadProcessPath()",
+        r"%USERPROFILE%\.local\bin\uv.exe",
+        r"%USERPROFILE%\.cargo\bin\uv.exe",
+        r"%LOCALAPPDATA%\Microsoft\WinGet\Links\uv.exe",
+        r"%ProgramFiles%\WinGet\Links\uv.exe",
+        r"%LOCALAPPDATA%\Microsoft\WinGet\Packages",
+        r"%ProgramFiles%\WinGet\Packages",
+        "ReadUserPath()",
+    ]
+    positions = [body.index(item) for item in markers]
+    assert positions == sorted(positions), body
+
+    process_path = _vbs_function(code, "ReadProcessPath")
+    assert 'sh.Environment("PROCESS")("PATH")' in process_path
+    assert 'sh.ExpandEnvironmentStrings("%PATH%")' in process_path
+    user_path = _vbs_function(code, "ReadUserPath")
+    assert 'sh.RegRead("HKCU\\Environment\\Path")' in user_path
+    assert "On Error Resume Next" in user_path
+    assert "ExpandEnvironmentStrings" in _vbs_function(code, "NormalizeDir")
+    packages = _vbs_function(code, "FirstUvInWinGetPackages")
+    assert 'LCase(Left(subf.Name, 12)) = "astral-sh.uv"' in packages
+    assert 'subf.Path & "\\uv.exe"' in packages
+    assert "UvInChildFolders" in packages
+    children = _vbs_function(code, "UvInChildFolders")
+    assert "SubFolders" in children
+    assert '"\\uv.exe"' in children
+    # No recursive `dir /s` walk. That is the "deep" argument, used by install.cmd only.
+    assert "dir /s" not in code
+    assert not re.search(r'Environment\("PROCESS"\)\("PATH"\)\s*=', code)
+
+    direct = re.search(
+        r'sh\.Run\("""" & uvExe & """ run python -m lhr serve --(open|webview)", SW_SHOWMINNOACTIVE, True\)',
+        code,
+    )
+    assert direct, code
+    if name == "start-browser.vbs":
+        assert direct.group(1) == "open"
+        assert "cmd.exe" in code  # port probe only
+        assert code.count("cmd.exe") == 1
+    else:
+        assert direct.group(1) == "webview"
+        assert "cmd.exe" not in code.lower()
+        assert 'env("LHR_WEBVIEW_LOG") = logPath' in code
+
+
+def test_vbs_uv_resolvers_are_the_same_in_both_launchers():
+    browser = _vbs_code("start-browser.vbs")
+    webview = _vbs_code("start-webview.vbs")
+    for name in _UV_RESOLVER_FUNCTIONS:
+        assert _vbs_function(browser, name) == _vbs_function(webview, name)
+
+
+def test_unparenthesized_if_and_detector_catches_the_old_launcher():
+    old = (
+        'inner = "if not defined SystemRoot set " & q & "SystemRoot=C:\\Windows" & q\n'
+        'inner = inner & "& call " & q & finder & q\n'
+        'cmd = "cmd.exe /v:on /c " & q & inner & q'
+    )
+    blocks = _cmd_exe_payloads(old)
+    assert blocks
+    payload = "".join(re.findall(r'"([^"]*)"', "\n".join(blocks)))
+    assert _has_unparenthesized_if_and(payload)
+    safe = 'cmd = "cmd.exe /c " & q & inner & q'
+    assert not _has_unparenthesized_if_and("".join(re.findall(r'"([^"]*)"', safe)))
+
