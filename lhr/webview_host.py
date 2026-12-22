@@ -73,7 +73,7 @@ _log_handler: logging.Handler | None = None
 
 
 def webview_log_path(env: Mapping[str, str] | None = None) -> Path:
-    """webview.log next to start-webview.cmd (the repo root), unless LHR_WEBVIEW_LOG is set."""
+    """webview.log next to the launcher (the repo root), unless LHR_WEBVIEW_LOG is set."""
     env = os.environ if env is None else env
     custom = (env.get("LHR_WEBVIEW_LOG") or "").strip()
     if custom:
@@ -160,7 +160,7 @@ def load_timeout_message(url: str, log_path: Path, seconds: float = LOAD_TIMEOUT
     return (
         f"The Local HTML Reader window did not finish loading after {int(seconds)} seconds.\n\n"
         f"The app server is at {url}\n\n"
-        "Try start.cmd instead. It opens the same app in your web browser.\n\n"
+        "Try start-browser.vbs instead. It opens the same app in your web browser.\n\n"
         f"Details are in:\n{log_path}"
     )
 
@@ -168,7 +168,7 @@ def load_timeout_message(url: str, log_path: Path, seconds: float = LOAD_TIMEOUT
 def server_failed_message(url: str, log_path: Path) -> str:
     return (
         f"The Local HTML Reader server did not start at {url}\n\n"
-        "Run install.cmd again, or try start.cmd.\n\n"
+        "Run install.cmd again, or try start-browser.vbs.\n\n"
         f"Details are in:\n{log_path}"
     )
 

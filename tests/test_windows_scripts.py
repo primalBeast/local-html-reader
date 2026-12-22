@@ -15,11 +15,13 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 CMD_FILES = [
     "install.cmd",
-    "start.cmd",
-    "start-webview.cmd",
     "scripts/find-uv.cmd",
     "scripts/make-release-zip.cmd",
     "make-dist-zip.cmd",
+]
+VBS_FILES = [
+    "start-browser.vbs",
+    "start-webview.vbs",
 ]
 
 
@@ -136,7 +138,7 @@ def test_find_uv_search_order():
     assert not any(line.startswith("setlocal") for line in code), "find-uv.cmd must hand UV_EXE back"
 
 
-@pytest.mark.parametrize("name", ["install.cmd", "start.cmd", "start-webview.cmd"])
+@pytest.mark.parametrize("name", ["install.cmd"])
 def test_uv_is_called_by_full_path(name):
     code = _code_lines(name)
     assert any(re.search(r'call "%(~dp0|LHR_HERE%)scripts\\find-uv.cmd"', line) for line in code)
@@ -147,7 +149,7 @@ def test_uv_is_called_by_full_path(name):
     assert any('"%UV_EXE%" ' in line for line in code)
 
 
-@pytest.mark.parametrize("name", ["install.cmd", "start.cmd", "start-webview.cmd"])
+@pytest.mark.parametrize("name", ["install.cmd"])
 def test_pathext_gets_a_default(name):
     assert 'if not defined PATHEXT set "PATHEXT=.COM;.EXE;.BAT;.CMD"' in _text(name)
 
@@ -200,7 +202,7 @@ def test_install_uses_system_certs():
     assert "--native-tls" not in text
 
 
-@pytest.mark.parametrize("name", ["install.cmd", "start.cmd", "start-webview.cmd"])
+@pytest.mark.parametrize("name", ["install.cmd", *VBS_FILES])
 def test_launchers_use_python_module_not_lhr_exe(name):
     """Application Control blocks unsigned .venv\\Scripts\\lhr.exe (os error 4551)."""
     text = _text(name)
@@ -474,12 +476,9 @@ def test_make_dist_zip_is_an_explicit_runtime_allowlist():
         ".python-version",
         "LICENSE",
         "install.cmd",
-        "start.cmd",
-        "start.vbs",
-        "start-webview.cmd",
+        "start-browser.vbs",
         "start-webview.vbs",
         r"scripts\find-uv.cmd",
-        r"scripts\minimize-console.ps1",
         "lhr",
         r"frontend\dist",
     ]
@@ -505,3 +504,133 @@ def test_make_dist_zip_is_an_explicit_runtime_allowlist():
     ):
         assert banned not in code, banned
         assert banned not in sources
+    for gone in ("start.cmd", "start.vbs", "start-webview.cmd", "minimize-console.ps1"):
+        assert f'"{gone}"' not in text
+        assert gone not in sources
+
+
+def _vbs_code(name: str) -> str:
+    """VBScript with comment lines removed, so assertions hit real statements."""
+    lines = []
+    for raw in _text(name).splitlines():
+        line = raw.strip()
+        if not line or line.startswith("'"):
+            continue
+        lines.append(line)
+    return "\n".join(lines)
+
+
+@pytest.mark.parametrize("name", VBS_FILES)
+def test_vbs_launcher_uses_crlf_and_option_explicit(name):
+    data = (ROOT / name).read_bytes()
+    assert b"\r\n" in data
+    assert data.count(b"\n") == data.count(b"\r\n"), f"{name} has bare LF line endings"
+    text = _text(name)
+    assert "Option Explicit" in text
+    assert re.search(r"(?m)^Const SW_SHOWMINNOACTIVE = 7\r?$", text)
+    assert "sh.Run(cmd, SW_SHOWMINNOACTIVE, True)" in text
+
+
+@pytest.mark.parametrize("name", VBS_FILES)
+def test_vbs_launchers_are_self_contained(name):
+    text = _text(name)
+    code = _vbs_code(name)
+    assert "start.cmd" not in text
+    assert "start-webview.cmd" not in text
+    assert "minimize-console.ps1" not in text
+    assert r"scripts\find-uv.cmd" in code
+    assert "cmd.exe /v:on /c" in code
+    assert "PATHEXT=.COM;.EXE;.BAT;.CMD" in code
+    assert "python -m lhr" in code
+    assert "run lhr" not in text
+    assert r"\.venv" in code
+    assert r"frontend\dist\index.html" in code
+    assert "FolderExists" in code and "FileExists" in code
+    assert "install.cmd" in text
+    assert "MsgBox" in code
+    assert "WScript.Quit 1" in code
+    # Missing install and missing uv each quit non-zero, before the server starts.
+    assert code.count("WScript.Quit 1") >= 2
+
+
+def test_deleted_windows_launchers_are_gone():
+    for name in ("start.cmd", "start.vbs", "start-webview.cmd", "scripts/minimize-console.ps1"):
+        assert not (ROOT / name).exists(), name
+    assert (ROOT / "scripts" / "find-uv.cmd").is_file()
+
+
+def test_start_browser_vbs_opens_an_existing_listener():
+    text = _text("start-browser.vbs")
+    code = _vbs_code("start-browser.vbs")
+    assert "run python -m lhr serve --open" in code
+    assert "serve --webview" not in text
+    assert ":8766" in code
+    assert "LISTENING" in code
+    assert "netstat.exe" in code
+    assert "findstr.exe" in code
+    assert "http://127.0.0.1:8766" in code
+    assert "WScript.Quit 0" in code
+    # Probe first, then open the browser, and do not start the server on that path.
+    probe = code.index('q & ":8766"')
+    opened = code.index('sh.Run "http://127.0.0.1:8766", 1, False')
+    assert "WScript.Quit 0" in code[opened:probe]
+
+
+def test_start_browser_vbs_checks_health_version_before_reusing_port():
+    """Reuse :8766 only when GET /health version matches pyproject.toml."""
+    text = _text("start-browser.vbs")
+    code = _vbs_code("start-browser.vbs")
+    assert "http://127.0.0.1:8766/health" in code
+    assert "pyproject.toml" in code
+    assert 'version = "' in code
+
+    gate = code.index("If PortListening() Then")
+    opened = code.index('sh.Run "http://127.0.0.1:8766", 1, False')
+    between = code[gate:opened]
+    assert "HealthVersionMatches()" in between
+    assert "WScript.Quit 0" not in between
+
+    after = code[opened:]
+    quit_ok = after.index("WScript.Quit 0")
+    box = after.index("MsgBox")
+    quit_bad = after.index("WScript.Quit 1")
+    assert quit_ok < box < quit_bad
+    warning = after[box:quit_bad]
+    assert "port 8766" in warning
+    assert "older" in warning.lower() and "different" in warning.lower()
+    assert "Local HTML Reader window" in warning
+    assert "minimized console" in warning
+    assert "ServerCommand()" not in after[:quit_bad]
+
+    match_fn = code.index("Function HealthVersionMatches()")
+    match_body = code[match_fn:code.index("End Function", match_fn)]
+    assert "http://127.0.0.1:8766/health" in match_body
+    assert "PackagedVersion()" in match_body
+
+    packaged = code.index("Function PackagedVersion()")
+    packaged_body = code[packaged:code.index("End Function", packaged)]
+    assert "pyproject.toml" in packaged_body
+    assert 'version = "' in packaged_body
+
+    # The running copy's version comes from the /health JSON, not from the open port alone.
+    assert "JsonVersion(" in match_body
+    assert code.index("Function JsonVersion(") > match_fn
+
+
+def test_start_webview_vbs_keeps_splash_and_log():
+    text = _text("start-webview.vbs")
+    code = _vbs_code("start-webview.vbs")
+    assert "run python -m lhr serve --webview" in code
+    assert "serve --open" not in code
+    assert r"lhr\assets\splash.hta" in code
+    assert "lhr-splash.owner" in code
+    assert "age < 30" in code
+    assert "mshta.exe" in code
+    assert 'env("LHR_WEBVIEW_LOG") = logPath' in code
+    assert "webview.log" in code
+    assert "LHR_WEBVIEW_GPU=" in code
+    assert "uv.exe not found. Run install.cmd." in code
+    assert "start-webview.vbs: app exited with code" in code
+    # A second window is allowed. Only the browser launcher treats :8766 as "already running".
+    assert "LISTENING" not in code
+    assert "netstat.exe" not in code

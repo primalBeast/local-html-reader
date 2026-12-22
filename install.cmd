@@ -129,8 +129,9 @@ call :say ""
 call :say "============================================"
 if "%FAILED%"=="0" (
   call :say " Install checks passed."
-  call :say " Double-click start.cmd to launch the app."
-  call :say " Or run:  start.cmd"
+  call :say " Double-click start-browser.vbs to open the app in your browser."
+  call :say " Double-click start-webview.vbs for a WebView2 window."
+  call :say " Or run:  uv run python -m lhr serve --open"
   call :say " Then open http://127.0.0.1:8766"
 ) else (
   call :say " Install checks FAILED. See messages above, or install.log."

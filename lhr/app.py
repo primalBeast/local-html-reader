@@ -69,8 +69,8 @@ def create_app() -> FastAPI:
     app.add_middleware(SecurityHeadersMiddleware)
 
     @app.get("/health")
-    def health() -> dict:
-        return {"status": "ok", "version": __version__}
+    def health() -> JSONResponse:
+        return JSONResponse({"status": "ok", "version": __version__}, headers={"Cache-Control": "no-store"})
 
     app.include_router(settings.router)
     app.include_router(help_api.router)

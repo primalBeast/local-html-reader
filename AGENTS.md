@@ -23,7 +23,7 @@
 
 ## Windows
 
-- `install.cmd` / `start.cmd` / `start.vbs` are double-click entrypoints. `start-webview.cmd` / `start-webview.vbs` open a WebView2 window (`uv run python -m lhr serve --webview`).
+- `install.cmd`, `start-browser.vbs`, and `start-webview.vbs` are the double-click entrypoints. `start-browser.vbs` runs `uv run python -m lhr serve --open` (and opens the browser if port 8766 is already listening). `start-webview.vbs` runs `uv run python -m lhr serve --webview`, shows the splash, and writes `webview.log`. Both consoles start minimized (`SW_SHOWMINNOACTIVE`). Do not launch `uv run lhr` — that starts the unsigned `.venv\Scripts\lhr.exe` stub.
 - Launch with `uv run python -m lhr …`. Windows Application Control blocks the unsigned `.venv\Scripts\lhr.exe` stub (`os error 4551`). `python.exe` is signed.
 - Refresh PATH for `%USERPROFILE%\.local\bin` (uv) before calling `uv`.
 - `install.cmd` uses `uv sync --system-certs` / `UV_SYSTEM_CERTS=1` (works on home PCs too). `--native-tls` and `UV_NATIVE_TLS` are deprecated.

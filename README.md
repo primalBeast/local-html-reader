@@ -46,8 +46,8 @@ Then open [http://127.0.0.1:8766](http://127.0.0.1:8766) if it did not open auto
 **Windows (double-click, after cloning):**
 
 1. `install.cmd` — installs uv + app deps with `uv sync --system-certs` (`UV_SYSTEM_CERTS=1`), then checks the install. If no uv is installed it keeps its own copy in `.tools\uv\uv.exe`, and it saves each run to `install.log`
-2. `start.cmd` (or `start.vbs`) — starts the server and opens the browser (`start.vbs` hides the console)
-3. `start-webview.cmd` (or `start-webview.vbs`) — same server in a WebView2 window; the helper console starts minimized (open it from the taskbar to read logs). Run it again for a second window; each window can have a different project open. It writes `webview.log` next to the script. GPU drawing is off by default (a black window on managed laptops); set `LHR_WEBVIEW_GPU=1` to turn it on.
+2. `start-browser.vbs` — starts the server and opens the browser. The helper console starts minimized (restore it from the taskbar to read logs). If port 8766 is already listening, it only opens the browser.
+3. `start-webview.vbs` — same server in a WebView2 window. The helper console starts minimized. Run it again for a second window; each window can have a different project open. It shows a splash screen and writes `webview.log` next to the script (`LHR_WEBVIEW_LOG`). GPU drawing is off by default (a black window on managed laptops); set `LHR_WEBVIEW_GPU=1` to turn it on.
 
 If you ever see `ModuleNotFoundError: No module named 'lhr'`:
 
@@ -128,8 +128,8 @@ lhr/                     Python package (FastAPI + CLI)
 frontend/                Svelte 5 + Vite SPA
 frontend/dist/           Committed production build (clone-and-run)
 docs/RUN-Windows11.md    Install & run on Windows 11
-start.cmd / start.vbs    Browser launcher (VBS starts minimized)
-start-webview.cmd/.vbs   WebView2 launcher (VBS starts minimized)
+start-browser.vbs       Browser launcher (console starts minimized)
+start-webview.vbs       WebView2 launcher (splash, webview.log, console minimized)
 tests/                   pytest suite
 ```
 

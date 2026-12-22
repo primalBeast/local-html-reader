@@ -40,17 +40,11 @@ call :require "LICENSE"
 if errorlevel 1 exit /b 1
 call :require "install.cmd"
 if errorlevel 1 exit /b 1
-call :require "start.cmd"
-if errorlevel 1 exit /b 1
-call :require "start.vbs"
-if errorlevel 1 exit /b 1
-call :require "start-webview.cmd"
+call :require "start-browser.vbs"
 if errorlevel 1 exit /b 1
 call :require "start-webview.vbs"
 if errorlevel 1 exit /b 1
 call :require "scripts\find-uv.cmd"
-if errorlevel 1 exit /b 1
-call :require "scripts\minimize-console.ps1"
 if errorlevel 1 exit /b 1
 call :require "lhr\cli.py"
 if errorlevel 1 exit /b 1
@@ -104,19 +98,13 @@ call :copy_one "LICENSE" "%STAGE%"
 if errorlevel 1 exit /b 1
 call :copy_one "install.cmd" "%STAGE%"
 if errorlevel 1 exit /b 1
-call :copy_one "start.cmd" "%STAGE%"
-if errorlevel 1 exit /b 1
-call :copy_one "start.vbs" "%STAGE%"
-if errorlevel 1 exit /b 1
-call :copy_one "start-webview.cmd" "%STAGE%"
+call :copy_one "start-browser.vbs" "%STAGE%"
 if errorlevel 1 exit /b 1
 call :copy_one "start-webview.vbs" "%STAGE%"
 if errorlevel 1 exit /b 1
 mkdir "%STAGE%\scripts"
 if errorlevel 1 exit /b 1
 call :copy_one "scripts\find-uv.cmd" "%STAGE%\scripts"
-if errorlevel 1 exit /b 1
-call :copy_one "scripts\minimize-console.ps1" "%STAGE%\scripts"
 if errorlevel 1 exit /b 1
 robocopy "lhr" "%STAGE%\lhr" /E /XD __pycache__ /XF *.pyc *.pyo *.log *.zip /R:1 /W:1 /NFL /NDL /NJH /NJS /nc /ns /np
 if errorlevel 8 exit /b 1

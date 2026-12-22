@@ -207,7 +207,7 @@ def test_browser_args_gpu_switch_and_user_flags():
 def test_webview_log_path_defaults_next_to_launcher(tmp_path):
     root = _Path(webview_host.__file__).resolve().parents[1]
     assert webview_host.webview_log_path({}) == root / "webview.log"
-    assert (root / "start-webview.cmd").is_file()
+    assert (root / "start-webview.vbs").is_file()
     custom = tmp_path / "w.log"
     assert webview_host.webview_log_path({"LHR_WEBVIEW_LOG": str(custom)}) == custom
 
@@ -261,9 +261,9 @@ def test_load_watchdog_fires_only_without_a_load():
 
 def test_timeout_message_points_at_start_cmd_and_log():
     msg = webview_host.load_timeout_message("http://127.0.0.1:8766", _Path("C:/app/webview.log"))
-    assert "start.cmd" in msg and "http://127.0.0.1:8766" in msg and "webview.log" in msg
+    assert "start-browser.vbs" in msg and "http://127.0.0.1:8766" in msg and "webview.log" in msg
     assert "15 seconds" in msg
-    assert "start.cmd" in webview_host.server_failed_message("u", _Path("l"))
+    assert "start-browser.vbs" in webview_host.server_failed_message("u", _Path("l"))
 
 
 def test_open_webview_waits_for_the_page_not_the_window():
@@ -287,9 +287,10 @@ def test_serve_webview_uses_health_check_and_log():
     assert "start_webview_log" in src and "show_message" in src
 
 
-def test_start_webview_cmd_sets_the_log_path():
-    text = (_Path(webview_host.__file__).resolve().parents[1] / "start-webview.cmd").read_text()
-    assert 'set "LHR_WEBVIEW_LOG=%~dp0webview.log"' in text
+def test_start_webview_vbs_sets_the_log_path():
+    text = (_Path(webview_host.__file__).resolve().parents[1] / "start-webview.vbs").read_text(encoding="utf-8")
+    assert "LHR_WEBVIEW_LOG" in text
+    assert "webview.log" in text
 
 
 def test_app_serves_js_and_css_with_real_types(monkeypatch):

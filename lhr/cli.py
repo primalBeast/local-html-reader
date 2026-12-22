@@ -86,7 +86,7 @@ def cmd_serve(args: argparse.Namespace) -> int:
                 logging.getLogger("lhr").exception("WebView failed")
                 print(exc, file=sys.stderr)
                 close_splash()
-                show_message(f"The app window could not open: {exc}\n\nTry start.cmd instead.")
+                show_message(f"The app window could not open: {exc}\n\nTry start-browser.vbs instead.")
                 return 1
             return 0
 
@@ -172,7 +172,7 @@ def cmd_serve(args: argparse.Namespace) -> int:
             server.should_exit = True
             thread.join(timeout=5)
             close_splash()
-            show_message(f"The app window could not open: {exc}\n\nTry start.cmd instead.")
+            show_message(f"The app window could not open: {exc}\n\nTry start-browser.vbs instead.")
             return 1
         finally:
             close_splash()

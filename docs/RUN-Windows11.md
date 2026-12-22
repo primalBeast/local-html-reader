@@ -132,11 +132,9 @@ Use `uv run python -m lhr` for every command. `uv run lhr` starts `.venv\Scripts
 
 ## 5. Start the web app
 
-Easiest: double-click **`start.cmd`**. It starts the server and opens the browser. Leave that window open. If the app is already running, it just opens http://127.0.0.1:8766.
+Easiest: double-click **`start-browser.vbs`**. It starts the server and opens the browser. The helper console starts minimized; restore **Local HTML Reader** from the taskbar for logs. Leave that window open while you use the app. If something is already listening on port 8766, it only opens http://127.0.0.1:8766.
 
-**No console flash:** double-click **`start.vbs`** (browser) or **`start-webview.vbs`** (WebView2 window). The helper console starts minimized; restore **Local HTML Reader** from the taskbar for logs.
-
-**WebView2 window (no browser tab):** double-click **`start-webview.vbs`** (no console flash) or **`start-webview.cmd`**. The helper console is **minimized** to the taskbar; restore **Local HTML Reader** there to read logs. Or:
+**WebView2 window (no browser tab):** double-click **`start-webview.vbs`**. A splash screen appears while the app starts (a second launch within 30 seconds does not flash another splash). The helper console is minimized to the taskbar; restore **Local HTML Reader** there to read logs. The launcher writes `webview.log` next to the script. Or:
 
 ```powershell
 uv run python -m lhr serve --webview
@@ -161,7 +159,7 @@ Leave the PowerShell window open while you use the app (browser mode). Stop the 
 
 ### Daily start (after the first setup)
 
-Double-click **`start.cmd`** / **`start.vbs`** (browser) or **`start-webview.cmd`** / **`start-webview.vbs`** (WebView2, console minimized), or:
+Double-click **`start-browser.vbs`** (browser) or **`start-webview.vbs`** (WebView2, console minimized), or:
 
 ```powershell
 cd D:\dev\doc-reader   # your clone path
@@ -228,7 +226,7 @@ Only needed if you change files under `frontend\src\`.
 | Problem | What to try |
 |---------|-------------|
 | `No module named 'lhr.cli'` | `git pull` then `uv sync --reinstall` |
-| `os error 4551` (Application Control blocked `lhr.exe`) | Run `uv run python -m lhr …`, or double-click `install.cmd` / `start.cmd` (they already do) |
+| `os error 4551` (Application Control blocked `lhr.exe`) | Run `uv run python -m lhr …`, or double-click `install.cmd` / `start-browser.vbs` (they already do) |
 | `uv` not recognized | Double-click `install.cmd`, or close and reopen Terminal; confirm with `uv --version` |
 | Port already in use | `netstat -ano \| findstr :8766` then `taskkill /PID <pid> /F` |
 | Blank or old UI | Hard refresh in Edge: **Ctrl+Shift+R** |

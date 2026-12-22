@@ -83,11 +83,14 @@ def test_mjs_assets_are_javascript(client: TestClient):
 
 
 def test_health(client: TestClient):
+    from lhr import __version__
+
     r = client.get("/health")
     assert r.status_code == 200
     body = r.json()
     assert body["status"] == "ok"
-    assert "version" in body
+    assert body["version"] == __version__
+    assert r.headers["cache-control"] == "no-store"
 
 
 def test_favicon_is_app_icon(client: TestClient):
