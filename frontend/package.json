@@ -1,7 +1,7 @@
 {
   "name": "local-html-reader-ui",
   "private": true,
-  "version": "0.1.0",
+  "version": "1.0.0",
   "description": "Local HTML Reader UI",
   "scripts": {
     "test": "vitest run",

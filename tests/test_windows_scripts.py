@@ -3,6 +3,7 @@ so they pin the rules that broke install.cmd on Nov 18 2026."""
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import subprocess
@@ -12,7 +13,14 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
-CMD_FILES = ["install.cmd", "start.cmd", "start-webview.cmd", "scripts/find-uv.cmd", "scripts/make-release-zip.cmd"]
+CMD_FILES = [
+    "install.cmd",
+    "start.cmd",
+    "start-webview.cmd",
+    "scripts/find-uv.cmd",
+    "scripts/make-release-zip.cmd",
+    "make-dist-zip.cmd",
+]
 
 
 def _text(name: str) -> str:
@@ -343,22 +351,17 @@ def test_install_falls_back_when_application_control_blocks_uv_python():
     assert text.count("goto :uv_sync_need_python_org") >= 2
 
 
-def test_make_release_zip_uses_git_archive():
+def test_make_release_zip_delegates_to_make_dist_zip():
     text = _text("scripts/make-release-zip.cmd")
-    assert "git archive" in text
-    assert "--format=zip" in text
-    assert 'set "BASENAME=local-html-reader-%VERSION%-%SHORT%"' in text
-    assert "%BASENAME%.zip" in text
-    assert "This script needs Git to build a clean zip from a commit." in text
-    assert "git status --porcelain --untracked-files=no" in text
-    assert "git ls-files --others --exclude-standard" in text
-    assert "[FAIL] Tracked files have uncommitted changes." in text
-    assert "if defined DIRTY_TRACKED if not defined REV_GIVEN" in text
-    assert "exit /b 1" in text.split("if defined DIRTY_TRACKED if not defined REV_GIVEN", 1)[1]
-    assert "[WARN] The working tree has untracked files." in text
-    assert "pass that revision as an argument" in text
+    data = (ROOT / "scripts/make-release-zip.cmd").read_bytes()
+    assert b"\r\n" in data
+    assert data.count(b"\n") == data.count(b"\r\n")
+    assert r'call "%~dp0..\make-dist-zip.cmd" %*' in text
     code = "\n".join(_code_lines("scripts/make-release-zip.cmd"))
-    assert "git archive" in code
+    assert "make-dist-zip.cmd" in code
+    assert "%*" in code
+    assert "git archive" not in code
+    assert "git " not in code
 
 
 def test_git_archive_includes_required_repo_files(tmp_path):
@@ -386,10 +389,118 @@ def test_git_archive_includes_required_repo_files(tmp_path):
     assert not any(name.startswith(".venv/") or name.startswith("node_modules/") for name in names)
 
 
-def test_pyproject_has_one_version_line():
+def _pyproject_version() -> str:
     lines = [
         line
         for line in (ROOT / "pyproject.toml").read_text().splitlines()
         if line.startswith("version = ")
     ]
-    assert lines == ['version = "0.1.0"']
+    assert len(lines) == 1, lines
+    match = re.fullmatch(r'version = "([^"]+)"', lines[0])
+    assert match, lines[0]
+    return match.group(1)
+
+
+def test_version_sources_stay_in_sync():
+    """pyproject.toml is the version. The other release files must match it."""
+    version = _pyproject_version()
+    assert version != "0.1.0"
+    assert f'__version__ = "{version}"' in (ROOT / "lhr" / "__init__.py").read_text(encoding="utf-8")
+
+    package = json.loads((ROOT / "frontend" / "package.json").read_text(encoding="utf-8"))
+    lock = json.loads((ROOT / "frontend" / "package-lock.json").read_text(encoding="utf-8"))
+    assert package["version"] == version
+    assert lock["version"] == version
+    assert lock["packages"][""]["version"] == version
+
+    uv_lock = (ROOT / "uv.lock").read_text(encoding="utf-8")
+    match = re.search(r'(?m)^name = "local-html-reader"\nversion = "([^"]+)"\n', uv_lock)
+    assert match is not None
+    assert match.group(1) == version
+
+    from fastapi.testclient import TestClient
+
+    from lhr import __version__
+    from lhr.app import create_app
+
+    assert __version__ == version
+    health = TestClient(create_app()).get("/health")
+    assert health.status_code == 200
+    assert health.json() == {"status": "ok", "version": version}
+
+
+def _dist_zip_sources() -> list[str]:
+    sources: list[str] = []
+    for line in _code_lines("make-dist-zip.cmd"):
+        copied = re.search(r'(?i)call :copy_one "([^"]+)"', line)
+        if copied:
+            sources.append(copied.group(1))
+        staged = re.search(r'(?i)^robocopy "([^"]+)"', line)
+        if staged:
+            sources.append(staged.group(1))
+    return sources
+
+
+def test_make_dist_zip_is_an_explicit_runtime_allowlist():
+    path = ROOT / "make-dist-zip.cmd"
+    data = path.read_bytes()
+    assert b"\r\n" in data
+    assert data.count(b"\n") == data.count(b"\r\n"), "make-dist-zip.cmd has bare LF line endings"
+    text = _text("make-dist-zip.cmd")
+    code = "\n".join(_code_lines("make-dist-zip.cmd"))
+
+    assert 'findstr /b /c:"version = "' in text
+    assert "%%~V" in text
+    assert r"set " + '"OUT=%CD%\\local-html-reader-v%VERSION%.zip"' in text
+    assert "%TEMP%" in code
+    assert "rd /s /q" in code
+    assert r"%SystemRoot%\System32\tar.exe" in code
+    assert "-a -cf" in code
+    assert "Compress-Archive" in code
+    assert "git " not in code
+
+    assert 'if not exist "frontend\\dist\\index.html"' in code
+    assert "[FAIL] frontend\\dist\\index.html is missing." in text
+    assert "/XD __pycache__" in code
+    assert "/XF *.pyc *.pyo *.log *.zip" in code
+
+    sources = _dist_zip_sources()
+    assert sources == [
+        "README.md",
+        "pyproject.toml",
+        "uv.lock",
+        ".python-version",
+        "LICENSE",
+        "install.cmd",
+        "start.cmd",
+        "start.vbs",
+        "start-webview.cmd",
+        "start-webview.vbs",
+        "side-by-side.html",
+        r"scripts\find-uv.cmd",
+        r"scripts\minimize-console.ps1",
+        "lhr",
+        r"frontend\dist",
+    ]
+    # install.cmd refuses to run when any of these repo files are absent.
+    for required in ("README.md", "pyproject.toml", "uv.lock", r"lhr\cli.py", r"frontend\dist\index.html"):
+        assert required in code
+    assert "side-by-side.html" in (ROOT / "lhr" / "app.py").read_text(encoding="utf-8")
+
+    for banned in (
+        ".git\\",
+        ".gitignore",
+        ".gitattributes",
+        "RELEASE-NOTES.html",
+        "AGENTS.md",
+        "docs\\",
+        "tests\\",
+        "frontend\\src",
+        "node_modules",
+        "frontend\\package",
+        ".venv\\",
+        "make-dist-zip.cmd",
+        "make-release-zip.cmd",
+    ):
+        assert banned not in code, banned
+        assert banned not in sources
