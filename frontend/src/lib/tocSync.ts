@@ -59,19 +59,17 @@ export function activeTocId(entries: readonly TocEntry[], position: number): str
 export type TocBox = { top: number; bottom: number; height: number };
 
 /**
- * Visual pixels to add to the TOC scroller for `scrollIntoView({ block: 'nearest' })`.
- * 0 when the item is already fully visible, or already covers the pane.
+ * Visual pixels to add to the TOC scroller so `item`'s vertical center lands
+ * on `container`'s vertical center. Still returns a delta when the item is
+ * already fully visible (including near the top or bottom edge).
+ * Positive moves the content up (increase `scrollTop`).
  */
-export function nearestScrollDelta(container: TocBox, item: TocBox): number {
-  const tops = [container.top, container.bottom, item.top, item.bottom];
-  if (!tops.every((n) => Number.isFinite(n))) return 0;
-  if (item.top >= container.top && item.bottom <= container.bottom) return 0;
-  const above = container.top - item.top;
-  const below = item.bottom - container.bottom;
-  if (above > 0 && below > 0) return 0;
-  if (above > 0) return -above;
-  if (below > 0) return below;
-  return 0;
+export function centerScrollDelta(container: TocBox, item: TocBox): number {
+  const values = [container.top, container.height, item.top, item.height];
+  if (!values.every((n) => Number.isFinite(n))) return 0;
+  const paneCenter = container.top + container.height / 2;
+  const itemCenter = item.top + item.height / 2;
+  return itemCenter - paneCenter;
 }
 
 /** Visual delta to CSS `scrollTop` units. Scale 1 when a size is missing. */
@@ -83,17 +81,20 @@ function visualToCss(visualDelta: number, visualHeight: number, cssHeight: numbe
 }
 
 /**
- * Bring `item` into `container` the way `scrollIntoView({ block: 'nearest' })` would,
- * changing only `container.scrollTop`. The document and other scrollers stay put.
+ * Vertically center `item` inside `container`, changing only `container.scrollTop`.
+ * Runs even when the item is already visible. Clamped to `[0, maxScroll]`.
+ * The document and other scrollers stay put.
  */
 export function scrollIntoContainer(container: HTMLElement, item: HTMLElement): void {
   const pane = container.getBoundingClientRect();
   const box = item.getBoundingClientRect();
-  const visualDelta = nearestScrollDelta(
+  const visualDelta = centerScrollDelta(
     { top: pane.top, bottom: pane.bottom, height: pane.height },
     { top: box.top, bottom: box.bottom, height: box.height },
   );
   if (!Number.isFinite(visualDelta) || Math.abs(visualDelta) < 1) return;
   const cssHeight = container.offsetHeight || container.clientHeight;
-  container.scrollTop = Math.max(0, container.scrollTop + visualToCss(visualDelta, pane.height, cssHeight));
+  const cssDelta = visualToCss(visualDelta, pane.height, cssHeight);
+  const maxScroll = container.scrollHeight - container.clientHeight;
+  container.scrollTop = Math.max(0, Math.min(maxScroll, container.scrollTop + cssDelta));
 }

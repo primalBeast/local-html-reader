@@ -8,7 +8,6 @@
   import { matchCharOffset, pdfMatchYFraction, scrollbarMetrics, type ScrollbarMetrics } from './searchMarkers';
   import { indexMarkY } from './sideIndex';
   import { buildToc, destTop, topFraction, readingKeyFromPages, type OutlineNode, type TocRow } from './pdfOutline';
-import { activeTocId, scrollIntoContainer } from './tocSync';
   import {
     correctScrollByVisual,
     pageFraction,
@@ -318,9 +317,9 @@ import { activeTocId, scrollIntoContainer } from './tocSync';
   }
 
   /**
-   * Active outline row for the middle of the PDF pane, brought into the outline
-   * scroller only. Returns false when the outline exists but page boxes are not
-   * measurable yet.
+   * Center the blue bar in the outline scroller. Instant jump, then the line
+   * is placed again. Returns false when the outline exists but page boxes are
+   * not measurable yet.
    */
   function syncOutline(): boolean {
     const pane = tocEl;
@@ -339,17 +338,10 @@ import { activeTocId, scrollIntoContainer } from './tocSync';
     }
     const position = readingKeyFromPages(box.scrollTop + box.clientHeight / 2, pages);
     if (position === null) return false;
-    const entries: { id: string; position: number }[] = [];
-    for (const item of tocItems) {
-      if (item.key === null || !Number.isFinite(item.key)) continue;
-      entries.push({ id: String(item.id), position: item.key });
-    }
-    if (!entries.length) return true;
-    const id = activeTocId(entries, position);
-    if (!id) return true;
-    const row = pane.querySelector(`[data-toc-id="${id}"]`);
-    if (!(row instanceof HTMLElement)) return false;
-    scrollIntoContainer(pane, row);
+    placeTocLine();
+    if (!showTocLine) return false;
+    // Instant jump. Smooth scroll lags the blue bar behind the landed page.
+    pane.scrollTop = Math.max(0, Math.min(pane.scrollHeight - pane.clientHeight, lineTop - pane.clientHeight / 2));
     placeTocLine();
     return true;
   }

@@ -337,59 +337,6 @@ export function attachSideIndex(
       onLine?.({ top: clamped, left: pane.left, width: pane.width });
     };
 
-    const sync = () => {
-      placeLine();
-      const mid = (view.innerHeight || doc.documentElement.clientHeight) / 2;
-      const marks: IndexMark[] = [];
-      for (const pair of pairs) {
-        const content = targetTop(pair.target);
-        if (content === null) continue;
-        const linkBox = pair.link.getBoundingClientRect();
-        marks.push({ content, index: linkBox.top + linkBox.height / 2 });
-      }
-      const y = indexMarkY(marks, mid);
-      if (y === null) return;
-      let closest: HTMLAnchorElement | null = null;
-      let bestDist = Infinity;
-      for (const pair of pairs) {
-        const linkBox = pair.link.getBoundingClientRect();
-        const dist = Math.abs(linkBox.top + linkBox.height / 2 - y);
-        if (dist < bestDist) {
-          bestDist = dist;
-          closest = pair.link;
-        }
-      }
-      if (!closest) return;
-      const holdsMain = (el: HTMLElement) =>
-        pairs.some((pair) => !index.contains(pair.target) && el.contains(pair.target));
-      let node: HTMLElement | null = closest.parentElement;
-      while (node && node !== doc.body && node !== doc.documentElement) {
-        if (!holdsMain(node) && node.scrollHeight > node.clientHeight + 16) {
-          const before = node.scrollTop;
-          const linkBox = closest.getBoundingClientRect();
-          const paneBox = node.getBoundingClientRect();
-          const viewH = view.innerHeight || doc.documentElement.clientHeight;
-          const delta = linkBox.top + linkBox.height / 2 - visiblePaneCenter(paneBox, viewH);
-          // delta is visual pixels. The 2px and 1px gates stay in those pixels.
-          if (Math.abs(delta) > 2) {
-            node.scrollTop = before + cssPixelsFromVisual(delta, paneBox.height, node.offsetHeight);
-            const oneVisual = cssPixelsFromVisual(1, paneBox.height, node.offsetHeight);
-            if (Math.abs(node.scrollTop - before) > oneVisual) return;
-          }
-        }
-        node = node.parentElement;
-      }
-    };
-
-    let frame = 0;
-    let paused = false;
-    let zoomSeq = 0;
-    let zoomHold: {
-      id: number;
-      scroller: HTMLElement | null;
-      anchor: ContentsZoomAnchor | null;
-    } | null = null;
-
     const rawLineY = () => {
       const mid = (view.innerHeight || doc.documentElement.clientHeight) / 2;
       const marks: IndexMark[] = [];
@@ -402,6 +349,43 @@ export function attachSideIndex(
       }
       return indexMarkY(marks, mid);
     };
+
+    // Center the blue bar itself (rawLineY / indexMarkY), not the nearest heading.
+    // Auto-sync and the Sync Contents button both call this. One shot, clamped,
+    // then the line is redrawn in the same turn so it does not lag a frame.
+    const sync = () => {
+      const y = rawLineY();
+      if (y !== null && Number.isFinite(y)) {
+        const holdsMain = (el: HTMLElement) =>
+          pairs.some((pair) => !index.contains(pair.target) && el.contains(pair.target));
+        let node: HTMLElement | null = index;
+        while (node && node !== doc.body && node !== doc.documentElement) {
+          if (!holdsMain(node) && node.scrollHeight > node.clientHeight + 16) {
+            const paneBox = node.getBoundingClientRect();
+            const viewH = view.innerHeight || doc.documentElement.clientHeight;
+            const delta = y - visiblePaneCenter(paneBox, viewH);
+            // delta is visual pixels. The 2px gate stays in those pixels.
+            if (Number.isFinite(delta) && Math.abs(delta) > 2) {
+              const maxScroll = node.scrollHeight - node.clientHeight;
+              const next = node.scrollTop + cssPixelsFromVisual(delta, paneBox.height, node.offsetHeight);
+              node.scrollTop = Math.max(0, Math.min(maxScroll, next));
+            }
+            break;
+          }
+          node = node.parentElement;
+        }
+      }
+      placeLine();
+    };
+
+    let frame = 0;
+    let paused = false;
+    let zoomSeq = 0;
+    let zoomHold: {
+      id: number;
+      scroller: HTMLElement | null;
+      anchor: ContentsZoomAnchor | null;
+    } | null = null;
 
     const linkUnder = (y: number): { link: HTMLAnchorElement; fraction: number } | null => {
       let containing: { link: HTMLAnchorElement; fraction: number; dist: number } | null = null;

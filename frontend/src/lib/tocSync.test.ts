@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { describe, expect, it } from 'vitest';
-import { activeTocId, nearestScrollDelta, scrollIntoContainer, tocOpenMark, tocOpenPlan, tocOpenReady } from './tocSync';
+import { activeTocId, centerScrollDelta, scrollIntoContainer, tocOpenMark, tocOpenPlan, tocOpenReady } from './tocSync';
 
 const entries = [
   { id: 'intro', position: 0 },
@@ -47,8 +47,15 @@ describe('TOC sync when a file opens', () => {
   });
 });
 
+function stubScroll(el: HTMLElement, cssHeight: number, scrollHeight: number, scrollTop: number) {
+  Object.defineProperty(el, 'offsetHeight', { configurable: true, value: cssHeight });
+  Object.defineProperty(el, 'clientHeight', { configurable: true, value: cssHeight });
+  Object.defineProperty(el, 'scrollHeight', { configurable: true, value: scrollHeight });
+  el.scrollTop = scrollTop;
+}
+
 describe('TOC sync after a search hit', () => {
-  it('syncs the active item after the jump and scrolls that entry into view', () => {
+  it('centers an off-screen entry below the pane and does not scroll the document', () => {
     let plan = tocOpenPlan({ restore: false, search: true });
     expect(tocOpenReady(plan)).toBe(false);
     // A restore step that this hit does not use must not release the sync early.
@@ -66,25 +73,86 @@ describe('TOC sync after a search hit', () => {
     toc.append(item);
     toc.getBoundingClientRect = () => rect(0, 180);
     item.getBoundingClientRect = () => rect(640, 24);
-    Object.defineProperty(toc, 'offsetHeight', { configurable: true, value: 180 });
-    toc.scrollTop = 0;
+    stubScroll(toc, 180, 4000, 0);
 
     scrollIntoContainer(toc, item);
 
-    expect(toc.scrollTop).toBe(640 + 24 - 180);
+    // Item center 652, pane center 90.
+    expect(centerScrollDelta(rect(0, 180), rect(640, 24))).toBe(562);
+    expect(toc.scrollTop).toBe(562);
     expect(documentScroller.scrollTop).toBe(1500);
-    expect(nearestScrollDelta(rect(0, 180), rect(640, 24))).toBe(484);
   });
 
-  it('does not move the TOC scroller when the active entry is already visible', () => {
+  it('centers an off-screen entry above the pane', () => {
+    const toc = document.createElement('div');
+    const item = document.createElement('button');
+    toc.append(item);
+    toc.getBoundingClientRect = () => rect(0, 180);
+    item.getBoundingClientRect = () => rect(-400, 24);
+    stubScroll(toc, 180, 4000, 600);
+
+    scrollIntoContainer(toc, item);
+
+    // Item center -388, pane center 90, delta -478. 600 - 478 = 122.
+    expect(centerScrollDelta(rect(0, 180), rect(-400, 24))).toBe(-478);
+    expect(toc.scrollTop).toBe(122);
+  });
+
+  it('centers an already-visible entry near the top edge', () => {
     const toc = document.createElement('div');
     const item = document.createElement('button');
     toc.append(item);
     toc.getBoundingClientRect = () => rect(10, 200);
-    item.getBoundingClientRect = () => rect(40, 20);
-    Object.defineProperty(toc, 'offsetHeight', { configurable: true, value: 200 });
-    toc.scrollTop = 80;
+    item.getBoundingClientRect = () => rect(12, 20);
+    stubScroll(toc, 200, 4000, 200);
+
     scrollIntoContainer(toc, item);
-    expect(toc.scrollTop).toBe(80);
+
+    // Item center 22, pane center 110, delta -88. 200 - 88 = 112.
+    expect(centerScrollDelta(rect(10, 200), rect(12, 20))).toBe(-88);
+    expect(toc.scrollTop).toBe(112);
+  });
+
+  it('centers an already-visible entry near the bottom edge', () => {
+    const toc = document.createElement('div');
+    const item = document.createElement('button');
+    toc.append(item);
+    toc.getBoundingClientRect = () => rect(10, 200);
+    item.getBoundingClientRect = () => rect(180, 20);
+    stubScroll(toc, 200, 4000, 40);
+
+    scrollIntoContainer(toc, item);
+
+    // Item center 190, pane center 110, delta 80. 40 + 80 = 120.
+    expect(centerScrollDelta(rect(10, 200), rect(180, 20))).toBe(80);
+    expect(toc.scrollTop).toBe(120);
+  });
+
+  it('clamps scrollTop at 0 when centering would scroll above the top', () => {
+    const toc = document.createElement('div');
+    const item = document.createElement('button');
+    toc.append(item);
+    toc.getBoundingClientRect = () => rect(0, 200);
+    item.getBoundingClientRect = () => rect(30, 20);
+    stubScroll(toc, 200, 4000, 10);
+
+    scrollIntoContainer(toc, item);
+
+    // Item center 40, pane center 100, delta -60. 10 - 60 clamps to 0.
+    expect(toc.scrollTop).toBe(0);
+  });
+
+  it('clamps scrollTop at maxScroll when centering would scroll past the bottom', () => {
+    const toc = document.createElement('div');
+    const item = document.createElement('button');
+    toc.append(item);
+    toc.getBoundingClientRect = () => rect(0, 180);
+    item.getBoundingClientRect = () => rect(640, 24);
+    stubScroll(toc, 180, 400, 100);
+
+    scrollIntoContainer(toc, item);
+
+    // Delta 562 would land at 662. maxScroll is 400 - 180 = 220.
+    expect(toc.scrollTop).toBe(220);
   });
 });

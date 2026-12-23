@@ -12,7 +12,7 @@
   import { copyImageToClipboard, copyToClipboard, selectedTextIn, wordAtPoint } from './lib/wordAtPoint';
   import { hashForSameFile, revealHash } from './lib/inPageLink';
   import { attachSideIndex, type ContentsZoomAnchor, type SideIndexController } from './lib/sideIndex';
-  import { activeTocId, scrollIntoContainer, tocOpenMark, tocOpenPlan, tocOpenReady, type TocOpenPlan } from './lib/tocSync';
+  import { tocOpenMark, tocOpenPlan, tocOpenReady, type TocOpenPlan } from './lib/tocSync';
   import { focusFirstMenuItem, onMenuKeydown } from './lib/menuKeys';
   import BookmarkEditor from './lib/BookmarkEditor.svelte';
   import BookmarksPanel from './lib/BookmarksPanel.svelte';
@@ -1848,8 +1848,9 @@
   }
 
   /**
-   * Move only the contents scroller so the heading at the landed scroll position
-   * is visible. Retries while the HTML index or PDF page boxes are still mounting.
+   * Center the blue bar in the contents scroller. HTML uses the same `sync`
+   * as the Sync Contents button. Retries while the HTML index or PDF page
+   * boxes are still mounting.
    */
   function applyTocFollow(key: string, gen: number, attempt: number) {
     if (gen !== tocFollowGen || key !== tocFollowKey || !tocOpenReady(tocPlan)) return;
@@ -1862,17 +1863,12 @@
       if (!sync() && attempt < 12) requestAnimationFrame(() => applyTocFollow(key, gen, attempt + 1));
       return;
     }
-    const snap = sideIndexCtl?.readingToc() ?? null;
-    if (!snap) {
+    const sync = syncIndex;
+    if (!sync) {
       if (attempt < 12) requestAnimationFrame(() => applyTocFollow(key, gen, attempt + 1));
       return;
     }
-    if (!snap.container || snap.entries.length === 0) return;
-    const id = activeTocId(snap.entries, snap.position);
-    if (!id) return;
-    const item = snap.entries.find((entry) => entry.id === id)?.item;
-    if (!item?.isConnected) return;
-    scrollIntoContainer(snap.container, item);
+    sync();
   }
 
   function pdfJump(pending: NonNullable<typeof placeHit>): PdfMatchJump | null {
