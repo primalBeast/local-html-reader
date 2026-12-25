@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount, untrack } from 'svelte';
+  import FolderField from './lib/FolderField.svelte';
   import SearchField from './lib/SearchField.svelte';
   import SearchMarkers from './lib/SearchMarkers.svelte';
   import SearchResults from './lib/SearchResults.svelte';
@@ -578,6 +579,8 @@
   let projectActionSlug = $state<string | null>(null);
   let folderDialog = $state(false);
   let folderPath = $state('');
+  let folderBlocked = $state(true);
+  let projectFolderBlocked = $state(false);
   let settingFolder = $state(false);
 
   let iframeEl = $state<HTMLIFrameElement | null>(null);
@@ -1021,13 +1024,14 @@
   function openFolderDialog() {
     menuOpen = false;
     folderPath = '';
+    folderBlocked = true;
     folderDialog = true;
     error = null;
   }
 
   async function applyRootFolder() {
     const path = folderPath.trim();
-    if (!path) return;
+    if (!path || folderBlocked) return;
     settingFolder = true;
     error = null;
     try {
@@ -1085,6 +1089,7 @@
     if (!name) return;
     error = null;
     const folder = projectFolderDraft.trim();
+    if (folder && projectFolderBlocked) return;
     try {
       const proj = await api.createProject(name, folder || undefined);
       projectDialog = null;
@@ -3203,6 +3208,7 @@
                     menuOpen = false;
                     projectNameDraft = '';
                     projectFolderDraft = '';
+                    projectFolderBlocked = false;
                     error = null;
                     projectDialog = 'new';
                   }}
@@ -3680,20 +3686,19 @@
       }}
     >
       <h2 id="set-root-title">Add folder</h2>
-      <p>Paste an absolute folder path. It is added to the current project; uncheck it in the menu to hide it from the tree and search.</p>
-      <input
-        type="text"
+      <p>Choose a folder, or paste an absolute path. It is added to the current project; uncheck it in the menu to hide it from the tree and search.</p>
+      <FolderField
         bind:value={folderPath}
-        placeholder="D:\Docs\html"
-        aria-label="Root folder path"
-        spellcheck="false"
+        bind:blocked={folderBlocked}
+        ariaLabel="Root folder path"
+        required
       />
       {#if error}
         <div class="error">{error}</div>
       {/if}
       <div class="modal-actions">
         <button class="btn-ghost" type="button" onclick={() => (folderDialog = false)}>Cancel</button>
-        <button class="btn" type="submit" disabled={settingFolder || !folderPath.trim()}>Add folder</button>
+        <button class="btn" type="submit" disabled={settingFolder || folderBlocked}>Add folder</button>
       </div>
     </form>
     </div>
@@ -3738,12 +3743,11 @@
           spellcheck="false"
         />
         {#if projectDialog === 'new'}
-          <input
-            type="text"
+          <FolderField
             bind:value={projectFolderDraft}
+            bind:blocked={projectFolderBlocked}
+            ariaLabel="First folder"
             placeholder="D:\Docs\html"
-            aria-label="First folder"
-            spellcheck="false"
           />
         {/if}
         {#if error}
@@ -3758,7 +3762,7 @@
               error = null;
             }}
           >Cancel</button>
-          <button class="btn" type="submit" disabled={!projectNameDraft.trim()}>
+          <button class="btn" type="submit" disabled={!projectNameDraft.trim() || projectFolderBlocked}>
             {projectDialog === 'rename' ? 'Rename' : 'Create'}
           </button>
         </div>
@@ -3776,6 +3780,7 @@
       projectActionSlug = projectMenu?.slug || null;
       projectNameDraft = projectMenu?.name || '';
       projectFolderDraft = '';
+      projectFolderBlocked = false;
       projectMenu = null;
       error = null;
       projectDialog = 'rename';

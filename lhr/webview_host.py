@@ -21,6 +21,12 @@ logger = logging.getLogger("lhr.webview")
 # (WinForms Form) recurses until it crashes (Empty.Empty… / ModifierKeys.A…).
 _active: dict[str, Any] = {"window": None, "url": ""}
 
+
+def active_window() -> Any | None:
+    """The open pywebview window, or None in browser mode and before startup."""
+    window = _active.get("window")
+    return window if window is not None else None
+
 F5_RELOAD_JS = """
 (function () {
   document.documentElement.setAttribute('data-webview', '1');

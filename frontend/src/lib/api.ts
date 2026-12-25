@@ -117,6 +117,20 @@ function applySearchFlags(params: URLSearchParams, flags?: SearchFlags): void {
 
 export type SearchContextLength = 'short' | 'medium' | 'long';
 
+export type FolderVerdict = {
+  valid: boolean;
+  exists: boolean;
+  is_dir: boolean;
+  resolved?: string;
+  reason?: string;
+};
+
+export type FolderBrowseResult = {
+  cancelled: boolean;
+  path: string;
+  reason?: string;
+};
+
 export type HitSnippet = {
   index: number;
   before: string;
@@ -292,6 +306,17 @@ export const api = {
       `/api/projects/${encodeURIComponent(slug)}/folders/${encodeURIComponent(folderId)}`,
       { method: 'DELETE' },
     ),
+  validateFolder: (path: string, signal?: AbortSignal) =>
+    request<FolderVerdict>('/api/validate-folder', {
+      method: 'POST',
+      body: JSON.stringify({ path }),
+      signal,
+    }),
+  browseFolder: (initial?: string) =>
+    request<FolderBrowseResult>('/api/browse-folder', {
+      method: 'POST',
+      body: JSON.stringify({ initial: initial ?? '' }),
+    }),
   roots: () => request<{ roots: Root[] }>('/api/roots'),
   addRoot: (path: string) =>
     request<Root>('/api/roots', { method: 'POST', body: JSON.stringify({ path }) }),

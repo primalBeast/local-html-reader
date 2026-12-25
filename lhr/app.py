@@ -13,7 +13,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from lhr import __version__
-from lhr.api import bookmarks as bookmarks_api, documents, help as help_api, projects, roots, settings
+from lhr.api import bookmarks as bookmarks_api, documents, folders as folders_api, help as help_api, projects, roots, settings
 from lhr.config import get_config
 from lhr.middleware import SecurityHeadersMiddleware, install_cors
 from lhr.sync import clear_subscribers, run_poller, set_loop
@@ -73,6 +73,7 @@ def create_app() -> FastAPI:
         return JSONResponse({"status": "ok", "version": __version__}, headers={"Cache-Control": "no-store"})
 
     app.include_router(settings.router)
+    app.include_router(folders_api.router)
     app.include_router(help_api.router)
     app.include_router(bookmarks_api.router)
     app.include_router(projects.router)

@@ -10,6 +10,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from lhr.folders import normalize_folder_input
 from lhr.json_io import read_json, write_json
 from lhr.paths import project_dir, projects_dir, validate_slug
 from lhr.settings import load_settings, patch_settings
@@ -284,7 +285,7 @@ def delete_project(slug: str) -> None:
 
 
 def _validate_abs_dir(raw_path: str) -> Path:
-    text = (raw_path or "").strip()
+    text = normalize_folder_input(raw_path)
     if not text:
         raise ValueError("path is required")
     p = Path(text).expanduser()

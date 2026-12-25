@@ -1896,6 +1896,53 @@ iframe.doc-frame.viewer-under {
   gap: 0.5rem;
 }
 
+.folder-field {
+  display: flex;
+  flex-direction: column;
+  gap: 0.28rem;
+  min-width: 0;
+}
+
+.folder-field-row {
+  display: flex;
+  align-items: stretch;
+  gap: 0.4rem;
+  min-width: 0;
+}
+
+.folder-field-row input[type='text'] {
+  flex: 1 1 auto;
+  min-width: 0;
+  width: 100%;
+}
+
+.folder-field-row input.is-valid {
+  border-color: var(--success);
+}
+
+.folder-field-row input.is-invalid {
+  border-color: var(--danger);
+}
+
+.folder-browse {
+  flex: 0 0 auto;
+}
+
+.folder-field-msg {
+  margin: 0;
+  font-size: 0.75rem;
+  line-height: 1.3;
+  color: var(--text-muted);
+}
+
+.folder-field-msg.ok {
+  color: var(--success);
+}
+
+.folder-field-msg.bad {
+  color: var(--danger);
+}
+
 .modal.help-modal {
   width: min(720px, calc(100vw - 1.5rem));
   max-height: min(82vh, 760px);
