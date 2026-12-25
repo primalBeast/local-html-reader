@@ -1,5 +1,7 @@
-import { describe, expect, it } from 'vitest';
+// @vitest-environment jsdom
+import { describe, expect, it, vi } from 'vitest';
 import {
+  attachSideIndex,
   clampContentsTarget,
   contentsHoldY,
   contentsLineHold,
@@ -150,5 +152,113 @@ describe('clampContentsTarget', () => {
     expect(clampContentsTarget(180, 400, 100)).toBe(180);
     expect(clampContentsTarget(Number.NaN, 0, 300)).toBeNaN();
     expect(clampContentsTarget(40, Number.NaN, 300)).toBe(40);
+  });
+});
+
+function box(top: number, height: number, left: number, width: number): DOMRect {
+  return {
+    top,
+    bottom: top + height,
+    height,
+    left,
+    right: left + width,
+    width,
+    x: left,
+    y: top,
+    toJSON() {
+      return {};
+    },
+  } as DOMRect;
+}
+
+function stubScroll(el: HTMLElement, clientHeight: number, scrollHeight: number) {
+  Object.defineProperty(el, 'clientHeight', { configurable: true, value: clientHeight });
+  Object.defineProperty(el, 'offsetHeight', { configurable: true, value: clientHeight });
+  Object.defineProperty(el, 'scrollHeight', { configurable: true, value: scrollHeight });
+  el.scrollTop = 0;
+}
+
+describe('sync() contents scroller', () => {
+  it('skips a non-scrollable nav and centers the blue bar in the scrollable aside', () => {
+    const previousWidth = window.innerWidth;
+    const previousHeight = window.innerHeight;
+    window.innerWidth = 1200;
+    window.innerHeight = 800;
+
+    const frames: FrameRequestCallback[] = [];
+    const raf = vi.spyOn(window, 'requestAnimationFrame').mockImplementation((cb: FrameRequestCallback) => {
+      frames.push(cb);
+      return frames.length;
+    });
+    const cancel = vi.spyOn(window, 'cancelAnimationFrame').mockImplementation(() => {});
+
+    const aside = document.createElement('aside');
+    const nav = document.createElement('nav');
+    const main = document.createElement('main');
+    aside.style.overflowY = 'auto';
+    nav.style.overflowY = 'visible';
+    aside.append(nav);
+    document.body.append(aside, main);
+
+    const linkTops = [40, 80, 120, 900];
+    const contentTops = [0, 100, 200, 300];
+    const linkHeight = 20;
+    for (let i = 0; i < 4; i++) {
+      const id = `s${i + 1}`;
+      const link = document.createElement('a');
+      link.href = `#${id}`;
+      link.textContent = id;
+      const top = linkTops[i];
+      link.getBoundingClientRect = () => box(top, linkHeight, 16, 160);
+      nav.append(link);
+
+      const heading = document.createElement('h2');
+      heading.id = id;
+      heading.textContent = id;
+      const contentTop = contentTops[i];
+      heading.getBoundingClientRect = () => box(contentTop, 24, 400, 500);
+      main.append(heading);
+    }
+
+    const side = () => box(0, 800, 0, 220);
+    nav.getBoundingClientRect = side;
+    aside.getBoundingClientRect = side;
+    // Taller than the client box, but overflow-y:visible so it must not scroll.
+    stubScroll(nav, 800, 2400);
+    stubScroll(aside, 800, 2400);
+
+    let sync: (() => void) | null = null;
+    const index = attachSideIndex(document, window.location.href, (fn) => {
+      sync = fn;
+    });
+    try {
+      expect(getComputedStyle(nav).overflowY).toBe('visible');
+      expect(getComputedStyle(aside).overflowY).toBe('auto');
+      expect(nav.scrollHeight).toBeGreaterThan(nav.clientHeight + 16);
+
+      frames.shift()?.(0);
+      expect(sync).toEqual(expect.any(Function));
+
+      // Every section is above the viewport middle, so the bar sits on the last link.
+      const lineY = linkTops[3] + linkHeight / 2;
+      const pane = aside.getBoundingClientRect();
+      const viewH = window.innerHeight;
+      const delta = lineY - visiblePaneCenter(pane, viewH);
+      const expected =
+        aside.scrollTop + cssPixelsFromVisual(delta, pane.height, aside.offsetHeight);
+
+      sync!();
+
+      expect(nav.scrollTop).toBe(0);
+      expect(aside.scrollTop).toBe(expected);
+      expect(aside.scrollTop).toBe(510);
+    } finally {
+      index.destroy();
+      document.body.replaceChildren();
+      window.innerWidth = previousWidth;
+      window.innerHeight = previousHeight;
+      raf.mockRestore();
+      cancel.mockRestore();
+    }
   });
 });

@@ -358,9 +358,13 @@ export function attachSideIndex(
       if (y !== null && Number.isFinite(y)) {
         const holdsMain = (el: HTMLElement) =>
           pairs.some((pair) => !index.contains(pair.target) && el.contains(pair.target));
-        let node: HTMLElement | null = index;
+        // Start inside the list so a scrollable wrapper nested in the index is
+        // found. overflow:visible boxes can be taller than their client area
+        // without scrolling; scrollsOnY requires overflow-y auto/scroll/overlay.
+        let node: HTMLElement | null =
+          pairs.find((p) => p.link.isConnected)?.link.parentElement ?? index;
         while (node && node !== doc.body && node !== doc.documentElement) {
-          if (!holdsMain(node) && node.scrollHeight > node.clientHeight + 16) {
+          if (!holdsMain(node) && scrollsOnY(node, view)) {
             const paneBox = node.getBoundingClientRect();
             const viewH = view.innerHeight || doc.documentElement.clientHeight;
             const delta = y - visiblePaneCenter(paneBox, viewH);
