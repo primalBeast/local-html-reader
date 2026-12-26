@@ -56,7 +56,7 @@ describe('tree disclosure controls', () => {
     expect(twist.getAttribute('aria-expanded')).toBe('true');
     expect(twist.getAttribute('aria-label')).toBe('Collapse');
     expect(twist.getAttribute('title')).toBe('Collapse');
-    expect(twist.querySelector('svg.twist-icon')?.getAttribute('width')).toBe('16');
+    expect(twist.querySelector('svg.twist-icon')?.getAttribute('width')).toBe('12');
     expect(view.target.querySelector('.tree-row.file .twist-spacer')).not.toBeNull();
     expect(view.target.querySelector('.tree-row.dir .twist-spacer')).toBeNull();
     expect(view.target.querySelector('.tree-row.file')?.getAttribute('style')).toContain('padding-left: 22px');
@@ -86,7 +86,7 @@ describe('tree disclosure controls', () => {
     const toggle = view.target.querySelector('.hits-toggle') as HTMLButtonElement;
     expect(toggle.getAttribute('aria-expanded')).toBe('false');
     expect(toggle.getAttribute('aria-label')).toBe('Show hits');
-    expect(toggle.querySelector('svg.twist-icon')?.getAttribute('height')).toBe('16');
+    expect(toggle.querySelector('svg.twist-icon')?.getAttribute('height')).toBe('12');
     let bubbled = 0;
     view.target.querySelector('.tree')?.addEventListener('click', () => { bubbled += 1; });
     await tick();

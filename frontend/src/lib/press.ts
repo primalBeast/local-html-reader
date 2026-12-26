@@ -13,7 +13,7 @@ export const press: Action<HTMLElement, (event: MouseEvent) => void> = (node, fn
       handler = next;
     },
     destroy() {
-      node.removeEventListener('click', listener);
+      node.removeEventListener('click', listener, true);
     },
   };
 };

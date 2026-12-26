@@ -6,8 +6,8 @@
   class="twist-icon"
   class:open
   viewBox="0 0 16 16"
-  width="16"
-  height="16"
+  width="12"
+  height="12"
   aria-hidden="true"
   focusable="false"
 >
@@ -24,8 +24,8 @@
 <style>
   .twist-icon {
     display: block;
-    width: 16px;
-    height: 16px;
+    width: 12px;
+    height: 12px;
     flex: none;
     transition: transform 0.12s ease;
   }

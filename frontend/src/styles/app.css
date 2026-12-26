@@ -765,7 +765,7 @@ input[type="text"]:focus {
 
 .tree {
   --file-count-col: 3.6rem;
-  --twist-size: 28px;
+  --twist-size: 26px;
   --hits-arrow: var(--twist-size);
   display: flex;
   flex-direction: column;
@@ -790,7 +790,7 @@ input[type="text"]:focus {
   background: transparent;
   color: inherit;
   border-radius: 6px;
-  min-height: 28px;
+  min-height: 26px;
   padding-top: 0;
   padding-bottom: 0;
   padding-right: 0.4rem;
@@ -957,8 +957,8 @@ input[type="text"]:focus {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 28px;
-  height: 28px;
+  width: 26px;
+  height: 26px;
   padding: 0;
   border: 1px solid transparent;
   border-radius: 6px;
@@ -970,8 +970,8 @@ input[type="text"]:focus {
 .expand-all-btn svg,
 .collapse-all-btn svg {
   display: block;
-  width: 16px;
-  height: 16px;
+  width: 12px;
+  height: 12px;
 }
 
 .expand-all-btn:focus-visible,
@@ -2131,7 +2131,7 @@ iframe.doc-frame.viewer-under {
 .bm-line {
   display: flex;
   align-items: center;
-  min-height: 28px;
+  min-height: 26px;
   gap: 0.15rem;
 }
 
@@ -2142,8 +2142,8 @@ iframe.doc-frame.viewer-under {
 
 .bm-chevron {
   flex: none;
-  width: 28px;
-  height: 28px;
+  width: 26px;
+  height: 26px;
   box-sizing: border-box;
   display: inline-flex;
   align-items: center;
@@ -2225,8 +2225,8 @@ iframe.doc-frame.viewer-under {
   align-items: center;
   gap: 0.15rem;
   width: 100%;
-  height: 28px;
-  min-height: 28px;
+  height: 26px;
+  min-height: 26px;
   padding: 0 0.2rem 0 0;
   background: transparent;
   border: 0;
@@ -2244,8 +2244,8 @@ iframe.doc-frame.viewer-under {
 
 .bm-folder-caret {
   flex: none;
-  width: 28px;
-  height: 28px;
+  width: 26px;
+  height: 26px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -2278,7 +2278,7 @@ iframe.doc-frame.viewer-under {
 }
 
 .bm-folder .bm-list {
-  padding-left: calc(28px + 0.15rem);
+  padding-left: calc(26px + 0.15rem);
 }
 
 .bm-label {
@@ -2324,7 +2324,7 @@ iframe.doc-frame.viewer-under {
 }
 
 .bm-more {
-  padding: 0.1rem 0.4rem 0.35rem calc(28px + 0.45rem);
+  padding: 0.1rem 0.4rem 0.35rem calc(26px + 0.45rem);
   display: flex;
   flex-direction: column;
   gap: 0.25rem;

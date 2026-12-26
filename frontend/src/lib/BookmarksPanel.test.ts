@@ -92,7 +92,7 @@ describe('bookmark rows', () => {
     const chevron = view.target.querySelector('.bm-chevron') as HTMLButtonElement;
     expect(chevron.getAttribute('aria-expanded')).toBe('false');
     expect(chevron.getAttribute('aria-label')).toBe('Show note and actions');
-    expect(chevron.querySelector('svg.twist-icon')?.getAttribute('width')).toBe('16');
+    expect(chevron.querySelector('svg.twist-icon')?.getAttribute('width')).toBe('12');
     let bubbled = 0;
     view.target.addEventListener('click', () => { bubbled += 1; });
     await tick();
