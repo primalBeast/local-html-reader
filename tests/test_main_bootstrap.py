@@ -8,6 +8,8 @@ import sys
 import textwrap
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[1]
 MAIN_SOURCE = (ROOT / "lhr" / "__main__.py").read_text(encoding="utf-8")
 
@@ -28,12 +30,19 @@ def _write_package(repo: Path, *, with_site: bool) -> Path:
     return site.resolve()
 
 
-def _run(repo: Path, site: Path, body: str) -> subprocess.CompletedProcess[str]:
+def _run(
+    repo: Path,
+    site: Path,
+    body: str,
+    extra_env: dict[str, str] | None = None,
+) -> subprocess.CompletedProcess[str]:
     script = repo.parent / "check_bootstrap.py"
     script.write_text(textwrap.dedent(body), encoding="utf-8")
     env = os.environ.copy()
     env.pop("PYTHONPATH", None)
     env["PYTHONDONTWRITEBYTECODE"] = "1"
+    if extra_env:
+        env.update(extra_env)
     return subprocess.run(
         [sys.executable, "-s", str(script), str(repo.resolve()), str(site), str(ROOT)],
         cwd=repo.parent,
@@ -215,3 +224,99 @@ def test_windows_venv_skips_runtime_site_packages(tmp_path: Path):
         """,
     )
     assert result.returncode == 0, result.stdout + result.stderr
+
+
+_RUNTIME_BOOTSTRAP = """
+import sys
+from pathlib import Path
+
+repo, site, root = (Path(p).resolve() for p in sys.argv[1:4])
+sys.path.insert(0, str(repo))
+import runpy
+runpy.run_module("lhr", run_name="__main__")
+"""
+
+
+def test_required_runtime_pyds_exist_on_disk():
+    dlls = ROOT / "runtime" / "python" / "DLLs"
+    for name in ("_tkinter.pyd", "_socket.pyd", "_ssl.pyd", "_sqlite3.pyd"):
+        assert (dlls / name).is_file(), name
+    site = ROOT / "runtime" / "site-packages"
+    assert list(site.glob("pydantic_core/_pydantic_core*.pyd"))
+    assert (site / "cryptography" / "hazmat" / "bindings" / "_rust.pyd").is_file()
+    assert list(site.glob("_cffi_backend*.pyd"))
+
+
+def test_runtime_pyds_are_not_gitignored():
+    if not (ROOT / ".git").exists():
+        pytest.skip(".git is absent")
+    paths = [
+        "runtime/python/DLLs/_tkinter.pyd",
+        "runtime/site-packages/cryptography/hazmat/bindings/_rust.pyd",
+    ]
+    result = subprocess.run(
+        ["git", "check-ignore", "--no-index", "--", *paths],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert result.stdout == ""
+
+
+def test_import_exception_is_appended_to_webview_log(tmp_path: Path):
+    repo = tmp_path / "repo"
+    site = _write_package(repo, with_site=False)
+    (repo / "lhr" / "cli.py").write_text("raise RuntimeError('boom-import')\n", encoding="utf-8")
+    log_path = tmp_path / "nested" / "logs" / "webview.log"
+    assert not log_path.parent.exists()
+    env = {"LHR_WEBVIEW_LOG": str(log_path)}
+    first = _run(repo, site, _RUNTIME_BOOTSTRAP, extra_env=env)
+    assert first.returncode != 0, first.stdout + first.stderr
+    assert "boom-import" in first.stderr
+    text = log_path.read_text(encoding="utf-8")
+    assert "Traceback (most recent call last):" in text
+    assert "RuntimeError: boom-import" in text
+    second = _run(repo, site, _RUNTIME_BOOTSTRAP, extra_env=env)
+    assert second.returncode != 0
+    appended = log_path.read_text(encoding="utf-8")
+    assert appended.startswith(text)
+    assert appended.count("RuntimeError: boom-import") == 2
+
+
+def test_main_exception_is_appended_to_webview_log(tmp_path: Path):
+    repo = tmp_path / "repo"
+    site = _write_package(repo, with_site=False)
+    (repo / "lhr" / "cli.py").write_text(
+        "def main():\n    raise RuntimeError('boom-main')\n",
+        encoding="utf-8",
+    )
+    log_path = tmp_path / "webview.log"
+    result = _run(
+        repo,
+        site,
+        _RUNTIME_BOOTSTRAP,
+        extra_env={"LHR_WEBVIEW_LOG": str(log_path)},
+    )
+    assert result.returncode != 0, result.stdout + result.stderr
+    assert "boom-main" in result.stderr
+    text = log_path.read_text(encoding="utf-8")
+    assert "Traceback (most recent call last):" in text
+    assert "RuntimeError: boom-main" in text
+
+
+def test_webview_log_write_errors_do_not_mask_startup_failure(tmp_path: Path):
+    repo = tmp_path / "repo"
+    site = _write_package(repo, with_site=False)
+    (repo / "lhr" / "cli.py").write_text("raise RuntimeError('boom-import')\n", encoding="utf-8")
+    blocker = tmp_path / "not-a-directory"
+    blocker.write_text("x", encoding="utf-8")
+    result = _run(
+        repo,
+        site,
+        _RUNTIME_BOOTSTRAP,
+        extra_env={"LHR_WEBVIEW_LOG": str(blocker / "webview.log")},
+    )
+    assert result.returncode != 0, result.stdout + result.stderr
+    assert "boom-import" in result.stderr
+    assert "Traceback (most recent call last):" in result.stderr

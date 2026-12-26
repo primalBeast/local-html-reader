@@ -1,5 +1,6 @@
 __pycache__/
-*.py[cod]
+*.pyc
+*.pyo
 *$py.class
 *.egg-info/
 .eggs/
@@ -30,3 +31,10 @@ htmlcov/
 install.log
 webview.log
 local-html-reader-*.zip
+# *.py[cod] used to ignore *.pyd. build/ and venv/ also match inside the bundle.
+# Keep every shipped file under runtime/; only bytecode stays ignored.
+!runtime/
+!runtime/**
+runtime/**/__pycache__/
+runtime/**/*.pyc
+runtime/**/*.pyo

@@ -15,7 +15,9 @@ alone. Their own wheels stay ahead of the Windows `.pyd` files in
 
 from __future__ import annotations
 
+import os
 import sys
+import traceback
 from pathlib import Path
 
 _SITE_PACKAGES = Path(__file__).resolve().parent.parent / "runtime" / "site-packages"
@@ -27,7 +29,33 @@ if _BUNDLED_WINDOWS and _SITE_PACKAGES.is_dir():
     if _site_packages not in sys.path:
         sys.path.insert(0, _site_packages)
 
-from lhr.cli import main
+
+def _record_early_failure() -> None:
+    """Append an import or startup traceback to LHR_WEBVIEW_LOG when the launcher set it.
+
+    The webview log handler is not installed yet. A bad log path must not hide the original error.
+    """
+    raw = (os.environ.get("LHR_WEBVIEW_LOG") or "").strip()
+    if not raw:
+        return
+    try:
+        log_path = Path(raw)
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        with log_path.open("a", encoding="utf-8") as log_file:
+            log_file.write(traceback.format_exc())
+    except Exception:
+        return
+
+
+try:
+    from lhr.cli import main
+except Exception:
+    _record_early_failure()
+    raise
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    try:
+        raise SystemExit(main())
+    except Exception:
+        _record_early_failure()
+        raise
