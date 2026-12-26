@@ -206,8 +206,11 @@ def test_install_uses_system_certs():
 def test_launchers_use_python_module_not_lhr_exe(name):
     """Application Control blocks unsigned .venv\\Scripts\\lhr.exe (os error 4551)."""
     text = _text(name)
-    assert "python -m lhr" in text
+    assert "-m lhr" in text
     assert "run lhr " not in text
+    if name.endswith(".vbs"):
+        assert r"runtime\python\python.exe" in text
+        assert "-s -m lhr" in text
 
 
 def test_python_m_lhr_invokes_cli_main():
@@ -445,27 +448,22 @@ def _dist_zip_sources() -> list[str]:
 
 DIST_TEXT_FILES = (
     "README.md",
-    "install.cmd",
     "pyproject.toml",
     "LICENSE",
     "start-browser.vbs",
     "start-webview.vbs",
-    "scripts/find-uv.cmd",
 )
 
 # Top-level names :zip_stage passes to tar.exe. A trailing "." makes tar store a literal "." folder.
 DIST_ZIP_TAR_NAMES = (
-    ".python-version",
     "LICENSE",
     "README.md",
     "frontend",
-    "install.cmd",
     "lhr",
     "pyproject.toml",
-    "scripts",
+    "runtime",
     "start-browser.vbs",
     "start-webview.vbs",
-    "uv.lock",
 )
 
 
@@ -535,19 +533,28 @@ def test_make_dist_zip_is_an_explicit_runtime_allowlist():
     assert sources == [
         "README.md",
         "pyproject.toml",
-        "uv.lock",
-        ".python-version",
         "LICENSE",
-        "install.cmd",
         "start-browser.vbs",
         "start-webview.vbs",
-        r"scripts\find-uv.cmd",
         "lhr",
         r"frontend\dist",
+        "runtime",
     ]
-    # install.cmd refuses to run when any of these repo files are absent.
-    for required in ("README.md", "pyproject.toml", "uv.lock", r"lhr\cli.py", r"frontend\dist\index.html"):
+    for required in (
+        "README.md",
+        "pyproject.toml",
+        "LICENSE",
+        "start-browser.vbs",
+        "start-webview.vbs",
+        r"lhr\cli.py",
+        r"frontend\dist\index.html",
+        r"runtime\python\python.exe",
+        r"runtime\site-packages",
+    ):
         assert required in code
+    for dropped in ("install.cmd", "uv.lock", ".python-version", "find-uv.cmd", "scripts\\"):
+        assert dropped not in code, dropped
+        assert dropped not in sources
     assert "side-by-side.html" not in text
 
     for banned in (
@@ -592,9 +599,10 @@ def test_vbs_launcher_uses_crlf_and_option_explicit(name):
     assert "Option Explicit" in text
     assert re.search(r"(?m)^Const SW_SHOWMINNOACTIVE = 7\r?$", text)
     assert re.search(
-        r'sh\.Run\("""" & uvExe & """ run python -m lhr serve --(open|webview)", SW_SHOWMINNOACTIVE, True\)',
+        r'sh\.Run\(q & dir & "\\runtime\\python\\python\.exe" & q & " -s -m lhr serve --(open|webview)", SW_SHOWMINNOACTIVE, True\)',
         text,
     )
+    assert 'sh.Environment("PROCESS")("PYTHONPATH") = dir & ";" & dir & "\\runtime\\site-packages"' in text
 
 
 @pytest.mark.parametrize("name", VBS_FILES)
@@ -606,18 +614,28 @@ def test_vbs_launchers_are_self_contained(name):
     assert "minimize-console.ps1" not in text
     # uv.exe is resolved in VBScript. find-uv.cmd stays for install.cmd only.
     assert "find-uv.cmd" not in code
+    assert "FindUv" not in text
     assert "cmd.exe /v:on" not in code.lower()
     assert "lhr-find-uv-" not in code
-    assert "python -m lhr" in code
+    assert "-s -m lhr" in code
     assert "run lhr" not in text
-    assert r"\.venv" in code
+    assert ".venv" not in text
+    assert "uv.exe" not in text.lower()
+    assert "install.cmd" not in text
+    assert "primalBeast" not in text
+    assert "github.com" not in text.lower()
+    assert r"runtime\python\python.exe" in code
+    assert r"runtime\site-packages" in code
     assert r"frontend\dist\index.html" in code
     assert "FolderExists" in code and "FileExists" in code
-    assert "install.cmd" in text
+    assert 'sh.Environment("PROCESS")("PYTHONPATH") = dir & ";" & dir & "\\runtime\\site-packages"' in code
     assert "MsgBox" in code
     assert "WScript.Quit 1" in code
-    # Missing install and missing uv each quit non-zero, before the server starts.
-    assert code.count("WScript.Quit 1") >= 2
+    # A missing bundled runtime quits before python.exe is started.
+    ready = code.index("RuntimeReady()")
+    quit_missing = code.index("WScript.Quit 1")
+    launch = code.index("-s -m lhr serve")
+    assert ready < quit_missing < launch
 
 
 def test_deleted_windows_launchers_are_gone():
@@ -629,7 +647,8 @@ def test_deleted_windows_launchers_are_gone():
 def test_start_browser_vbs_opens_an_existing_listener():
     text = _text("start-browser.vbs")
     code = _vbs_code("start-browser.vbs")
-    assert "run python -m lhr serve --open" in code
+    assert "-s -m lhr serve --open" in code
+    assert r"runtime\python\python.exe" in code
     assert "serve --webview" not in text
     assert ":8766" in code
     assert "LISTENING" in code
@@ -687,7 +706,7 @@ def test_start_browser_vbs_checks_health_version_before_reusing_port():
 def test_start_webview_vbs_keeps_splash_and_log():
     text = _text("start-webview.vbs")
     code = _vbs_code("start-webview.vbs")
-    assert "run python -m lhr serve --webview" in code
+    assert "-s -m lhr serve --webview" in code
     assert "serve --open" not in code
     assert r"lhr\assets\splash.hta" in code
     assert "lhr-splash.owner" in code
@@ -696,23 +715,14 @@ def test_start_webview_vbs_keeps_splash_and_log():
     assert 'env("LHR_WEBVIEW_LOG") = logPath' in code
     assert "webview.log" in code
     assert "LHR_WEBVIEW_GPU=" in code
-    assert "uv.exe not found. Run install.cmd." in code
+    assert "python: " in code
+    assert "The bundled Python runtime or the app page is missing." in code
     assert "start-webview.vbs: app exited with code" in code
+    assert "install.cmd" not in text
+    assert "uv.exe" not in text.lower()
     # A second window is allowed. Only the browser launcher treats :8766 as "already running".
     assert "LISTENING" not in code
     assert "netstat.exe" not in code
-
-
-_UV_RESOLVER_FUNCTIONS = (
-    "FindUv",
-    "ReadProcessPath",
-    "ReadUserPath",
-    "FirstUvOnPath",
-    "NormalizeDir",
-    "TryUvFile",
-    "FirstUvInWinGetPackages",
-    "UvInChildFolders",
-)
 
 
 def _vbs_function(code: str, name: str) -> str:
@@ -767,18 +777,22 @@ def _has_unparenthesized_if_and(text: str) -> bool:
 
 
 @pytest.mark.parametrize("name", VBS_FILES)
-def test_vbs_resolves_uv_without_cmd_or_find_uv(name):
-    """The old launcher ran `if not defined SystemRoot ... & call find-uv.cmd`.
+def test_vbs_launches_bundled_python_without_uv(name):
+    """The Windows app starts runtime\\python\\python.exe directly.
 
-    cmd.exe skips that whole `&` chain when SystemRoot is already set, so uv.exe
-    was reported missing. Both launchers now search in VBScript.
+    PYTHONPATH is replaced for this process so an ambient value cannot hide the
+    bundled site-packages. The port probe is the only cmd.exe use, and it must
+    not chain an unparenthesized `if` with `&`.
     """
-    text = _text(name)
     code = _vbs_code(name)
     assert "find-uv.cmd" not in code
+    assert "FindUv" not in code
     assert "cmd.exe /v:on" not in code.lower()
     assert "lhr-find-uv-" not in code
     assert "UV_EXE=" not in code
+    assert ".venv" not in code
+    assert "uv.exe" not in code.lower()
+    assert "install.cmd" not in code
     for block in _cmd_exe_payloads(code):
         payload = "".join(re.findall(r'"([^"]*)"', block))
         assert not _has_unparenthesized_if_and(payload), block
@@ -786,44 +800,22 @@ def test_vbs_resolves_uv_without_cmd_or_find_uv(name):
         assert "find-uv.cmd" not in block
         assert "uv.exe" not in payload.lower()
 
-    body = _vbs_function(code, "FindUv")
-    markers = [
-        r"\.tools\uv\uv.exe",
-        "ReadProcessPath()",
-        r"%USERPROFILE%\.local\bin\uv.exe",
-        r"%USERPROFILE%\.cargo\bin\uv.exe",
-        r"%LOCALAPPDATA%\Microsoft\WinGet\Links\uv.exe",
-        r"%ProgramFiles%\WinGet\Links\uv.exe",
-        r"%LOCALAPPDATA%\Microsoft\WinGet\Packages",
-        r"%ProgramFiles%\WinGet\Packages",
-        "ReadUserPath()",
-    ]
-    positions = [body.index(item) for item in markers]
-    assert positions == sorted(positions), body
-
-    process_path = _vbs_function(code, "ReadProcessPath")
-    assert 'sh.Environment("PROCESS")("PATH")' in process_path
-    assert 'sh.ExpandEnvironmentStrings("%PATH%")' in process_path
-    user_path = _vbs_function(code, "ReadUserPath")
-    assert 'sh.RegRead("HKCU\\Environment\\Path")' in user_path
-    assert "On Error Resume Next" in user_path
-    assert "ExpandEnvironmentStrings" in _vbs_function(code, "NormalizeDir")
-    packages = _vbs_function(code, "FirstUvInWinGetPackages")
-    assert 'LCase(Left(subf.Name, 12)) = "astral-sh.uv"' in packages
-    assert 'subf.Path & "\\uv.exe"' in packages
-    assert "UvInChildFolders" in packages
-    children = _vbs_function(code, "UvInChildFolders")
-    assert "SubFolders" in children
-    assert '"\\uv.exe"' in children
-    # No recursive `dir /s` walk. That is the "deep" argument, used by install.cmd only.
-    assert "dir /s" not in code
+    assert r'runtime\python\python.exe' in code
+    assert r'runtime\site-packages' in code
+    assert r'frontend\dist\index.html' in code
+    assert 'sh.Environment("PROCESS")("PYTHONPATH") = dir & ";" & dir & "\\runtime\\site-packages"' in code
     assert not re.search(r'Environment\("PROCESS"\)\("PATH"\)\s*=', code)
+    assert not re.search(r'Environment\("PROCESS"\)\("PYTHONPATH"\)\s*=\s*sh\.', code)
+    # No recursive `dir /s` walk. That stays in install.cmd only.
+    assert "dir /s" not in code
 
     direct = re.search(
-        r'sh\.Run\("""" & uvExe & """ run python -m lhr serve --(open|webview)", SW_SHOWMINNOACTIVE, True\)',
+        r'sh\.Run\(q & dir & "\\runtime\\python\\python\.exe" & q & " -s -m lhr serve --(open|webview)", SW_SHOWMINNOACTIVE, True\)',
         code,
     )
     assert direct, code
+    py_assign = code.index('sh.Environment("PROCESS")("PYTHONPATH")')
+    assert py_assign < code.index(direct.group(0))
     if name == "start-browser.vbs":
         assert direct.group(1) == "open"
         assert "cmd.exe" in code  # port probe only
@@ -834,11 +826,22 @@ def test_vbs_resolves_uv_without_cmd_or_find_uv(name):
         assert 'env("LHR_WEBVIEW_LOG") = logPath' in code
 
 
-def test_vbs_uv_resolvers_are_the_same_in_both_launchers():
+def test_vbs_runtime_checks_match():
     browser = _vbs_code("start-browser.vbs")
     webview = _vbs_code("start-webview.vbs")
-    for name in _UV_RESOLVER_FUNCTIONS:
+    for name in ("RuntimeReady", "MissingRuntimeText"):
         assert _vbs_function(browser, name) == _vbs_function(webview, name)
+
+
+def test_readme_windows_start_is_double_click_without_install_cmd():
+    text = _text("README.md")
+    assert "install.cmd" not in text
+    assert "primalBeast" not in text
+    assert "github.com/primalBeast" not in text
+    assert "start-webview.vbs" in text
+    assert "start-browser.vbs" in text
+    assert "double-click" in text.lower()
+    assert "runtime\\" in text or "runtime/" in text
 
 
 def test_unparenthesized_if_and_detector_catches_the_old_launcher():

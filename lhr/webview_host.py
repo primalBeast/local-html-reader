@@ -174,7 +174,7 @@ def load_timeout_message(url: str, log_path: Path, seconds: float = LOAD_TIMEOUT
 def server_failed_message(url: str, log_path: Path) -> str:
     return (
         f"The Local HTML Reader server did not start at {url}\n\n"
-        "Run install.cmd again, or try start-browser.vbs.\n\n"
+        "Try start-browser.vbs. It opens the same app in your web browser.\n\n"
         f"Details are in:\n{log_path}"
     )
 
@@ -684,7 +684,7 @@ def open_webview(url: str, title: str = "Local HTML Reader") -> None:
         import webview
     except ImportError as exc:
         raise RuntimeError(
-            "pywebview is not installed. From the repo folder run: uv sync"
+            "pywebview is not installed. Re-extract a fresh copy of the app ZIP."
         ) from exc
 
     _attach_log("pywebview")

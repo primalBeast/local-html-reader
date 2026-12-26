@@ -263,7 +263,9 @@ def test_timeout_message_points_at_start_cmd_and_log():
     msg = webview_host.load_timeout_message("http://127.0.0.1:8766", _Path("C:/app/webview.log"))
     assert "start-browser.vbs" in msg and "http://127.0.0.1:8766" in msg and "webview.log" in msg
     assert "15 seconds" in msg
-    assert "start-browser.vbs" in webview_host.server_failed_message("u", _Path("l"))
+    failed = webview_host.server_failed_message("u", _Path("l"))
+    assert "start-browser.vbs" in failed
+    assert "install.cmd" not in failed
 
 
 def test_open_webview_waits_for_the_page_not_the_window():

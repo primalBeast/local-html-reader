@@ -6,6 +6,8 @@ rem Minimal Windows runtime zip. Git is not required.
 rem Usage: make-dist-zip.cmd
 rem Output: local-html-reader-v<VERSION>.zip in this folder.
 rem Files are staged under %%TEMP%% and that folder is removed on success or failure.
+rem The zip is the bundled app: runtime\python, runtime\site-packages, and the launchers.
+rem No installer, lockfile, or scripts folder.
 
 set "RC=1"
 set "STAGE="
@@ -32,21 +34,17 @@ call :require "README.md"
 if errorlevel 1 exit /b 1
 call :require "pyproject.toml"
 if errorlevel 1 exit /b 1
-call :require "uv.lock"
-if errorlevel 1 exit /b 1
-call :require ".python-version"
-if errorlevel 1 exit /b 1
 call :require "LICENSE"
-if errorlevel 1 exit /b 1
-call :require "install.cmd"
 if errorlevel 1 exit /b 1
 call :require "start-browser.vbs"
 if errorlevel 1 exit /b 1
 call :require "start-webview.vbs"
 if errorlevel 1 exit /b 1
-call :require "scripts\find-uv.cmd"
-if errorlevel 1 exit /b 1
 call :require "lhr\cli.py"
+if errorlevel 1 exit /b 1
+call :require "runtime\python\python.exe"
+if errorlevel 1 exit /b 1
+call :require "runtime\site-packages"
 if errorlevel 1 exit /b 1
 
 set "OUT=%CD%\local-html-reader-v%VERSION%.zip"
@@ -86,29 +84,22 @@ exit /b 1
 
 :stage_runtime
 rem Explicit allowlist. Anything not named here is left out of the zip.
+rem __pycache__ and bytecode stay out of every copied tree.
 call :copy_one "README.md" "%STAGE%"
 if errorlevel 1 exit /b 1
 call :copy_one "pyproject.toml" "%STAGE%"
 if errorlevel 1 exit /b 1
-call :copy_one "uv.lock" "%STAGE%"
-if errorlevel 1 exit /b 1
-call :copy_one ".python-version" "%STAGE%"
-if errorlevel 1 exit /b 1
 call :copy_one "LICENSE" "%STAGE%"
-if errorlevel 1 exit /b 1
-call :copy_one "install.cmd" "%STAGE%"
 if errorlevel 1 exit /b 1
 call :copy_one "start-browser.vbs" "%STAGE%"
 if errorlevel 1 exit /b 1
 call :copy_one "start-webview.vbs" "%STAGE%"
 if errorlevel 1 exit /b 1
-mkdir "%STAGE%\scripts"
-if errorlevel 1 exit /b 1
-call :copy_one "scripts\find-uv.cmd" "%STAGE%\scripts"
-if errorlevel 1 exit /b 1
 robocopy "lhr" "%STAGE%\lhr" /E /XD __pycache__ /XF *.pyc *.pyo *.log *.zip /R:1 /W:1 /NFL /NDL /NJH /NJS /nc /ns /np
 if errorlevel 8 exit /b 1
 robocopy "frontend\dist" "%STAGE%\frontend\dist" /E /XD __pycache__ /XF *.pyc *.pyo *.log *.zip /R:1 /W:1 /NFL /NDL /NJH /NJS /nc /ns /np
+if errorlevel 8 exit /b 1
+robocopy "runtime" "%STAGE%\runtime" /E /XD __pycache__ /XF *.pyc *.pyo *.log *.zip /R:1 /W:1 /NFL /NDL /NJH /NJS /nc /ns /np
 if errorlevel 8 exit /b 1
 exit /b 0
 
@@ -122,7 +113,7 @@ exit /b 0
 
 :zip_stage
 if not exist "%SystemRoot%\System32\tar.exe" goto :zip_powershell
-"%SystemRoot%\System32\tar.exe" -a -cf "%OUT%" -C "%STAGE%" .python-version LICENSE README.md frontend install.cmd lhr pyproject.toml scripts start-browser.vbs start-webview.vbs uv.lock
+"%SystemRoot%\System32\tar.exe" -a -cf "%OUT%" -C "%STAGE%" LICENSE README.md frontend lhr pyproject.toml runtime start-browser.vbs start-webview.vbs
 exit /b
 
 :zip_powershell

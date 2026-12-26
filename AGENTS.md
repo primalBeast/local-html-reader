@@ -23,8 +23,8 @@
 
 ## Windows
 
-- `install.cmd`, `start-browser.vbs`, and `start-webview.vbs` are the double-click entrypoints. `start-browser.vbs` runs `uv run python -m lhr serve --open` (and opens the browser if port 8766 is already listening). `start-webview.vbs` runs `uv run python -m lhr serve --webview`, shows the splash, and writes `webview.log`. Both consoles start minimized (`SW_SHOWMINNOACTIVE`). Do not launch `uv run lhr` — that starts the unsigned `.venv\Scripts\lhr.exe` stub.
-- Launch with `uv run python -m lhr …`. Windows Application Control blocks the unsigned `.venv\Scripts\lhr.exe` stub (`os error 4551`). `python.exe` is signed.
+- `start-browser.vbs` and `start-webview.vbs` are the double-click entrypoints. They launch `runtime\python\python.exe -s -m lhr serve` (`--open` or `--webview`) with `PYTHONPATH` set to the repo root and `runtime\site-packages`. There is no `uv` or `install.cmd` step for that copy. `start-browser.vbs` opens the browser when port 8766 is already serving this copy's `/health` version. `start-webview.vbs` shows the splash and writes `webview.log`. Both consoles start minimized (`SW_SHOWMINNOACTIVE`).
+- A source checkout still uses `uv run python -m lhr …`. Windows Application Control blocks the unsigned `.venv\Scripts\lhr.exe` stub (`os error 4551`). The bundled `runtime\python\python.exe` is the Windows app interpreter.
 - Refresh PATH for `%USERPROFILE%\.local\bin` (uv) before calling `uv`.
 - `install.cmd` uses `uv sync --system-certs` / `UV_SYSTEM_CERTS=1` (works on home PCs too). `--native-tls` and `UV_NATIVE_TLS` are deprecated.
 
