@@ -121,6 +121,8 @@
   let visibleRows = $derived(flatRows.slice(windowed.start, windowed.end));
   let bottomPad = $derived(Math.max(0, windowed.height - windowed.offset - visibleRows.length * ROW_HEIGHT));
   let showAll = $derived(Boolean(query.trim()) && allHits);
+  /** Context / All hits tools only while this search has at least one matching file. */
+  let showHitTools = $derived(Boolean(query.trim()) && filesToExpand(nodes).length > 0);
   let beforeChars = $derived(rowBeforeChars(context));
 
   function activeQuery(): HitQuery {
@@ -682,6 +684,7 @@
 </script>
 
 <div class="search-results" data-hit-rev={viewRev} style:--results-pane={paneWidth > 0 ? `${paneWidth}px` : '100%'}>
+  {#if showHitTools}
   <div class="search-hit-tools">
     <label>
       Context:
@@ -747,6 +750,7 @@
       </button>
     </div>
   </div>
+  {/if}
   <div class="scroll" bind:this={scroller} onscroll={onResultsScroll}>
     {#if loading}
       <div class="empty">Loading…</div>
