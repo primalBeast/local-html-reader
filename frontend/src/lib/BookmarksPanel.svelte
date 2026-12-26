@@ -7,6 +7,8 @@
     type ReadingPositionRow,
   } from './bookmarksApi';
   import { windowsFullPath, windowsRelPath } from './api';
+  import { press } from './press';
+  import TwistIcon from './TwistIcon.svelte';
 
   let {
     bookmarks,
@@ -86,9 +88,11 @@
         class:open={expanded.includes(b.id)}
         aria-expanded={expanded.includes(b.id)}
         aria-label={expanded.includes(b.id) ? 'Hide details' : 'Show note and actions'}
-        title="Show note and actions"
-        onclick={() => toggleExpanded(b.id)}
-      >›</button>
+        title={expanded.includes(b.id) ? 'Hide details' : 'Show note and actions'}
+        use:press={() => toggleExpanded(b.id)}
+      >
+        <TwistIcon open={expanded.includes(b.id)} />
+      </button>
       <button type="button" class="bm-row" onclick={() => onOpenBookmark(b)} title={tooltip(b)}>
         <span class="bm-kind" aria-hidden="true">{b.kind === 'passage' ? '❝' : '◆'}</span>
         <span class="bm-label">{b.label}</span>
@@ -193,9 +197,10 @@
             type="button"
             class="bm-folder-head"
             aria-expanded={open}
+            title={open ? 'Collapse' : 'Expand'}
             onclick={() => onToggleFolder(f.key)}
           >
-            <span class="bm-folder-caret" class:open aria-hidden="true">›</span>
+            <span class="bm-folder-caret" aria-hidden="true"><TwistIcon open={open} /></span>
             <span class="bm-folder-name">{f.label}</span>
             <span class="bm-folder-count">{f.items.length}</span>
           </button>

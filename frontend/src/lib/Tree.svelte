@@ -1,5 +1,7 @@
 <script lang="ts">
   import { nodeToHit, type DocumentHit, type TreeNode } from './api';
+  import { press } from './press';
+  import TwistIcon from './TwistIcon.svelte';
   import {
     formatHitCount,
     hitRowTitle,
@@ -60,8 +62,7 @@
     return !collapsed[dirKey(node)];
   }
 
-  function toggle(node: TreeNode, event: MouseEvent) {
-    event.stopPropagation();
+  function toggle(node: TreeNode) {
     const key = dirKey(node);
     collapsed = { ...collapsed, [key]: !collapsed[key] };
   }
@@ -189,8 +190,16 @@
   {#each items as node (`${node.root_id}:${node.kind}:${node.rel}`)}
     {#if node.kind === 'dir'}
       <div class="tree-row dir" style={`padding-left: ${8 + depth * 14}px`}>
-        <button class="twist" type="button" tabindex="-1" onclick={(e) => toggle(node, e)} aria-label={isExpanded(node) ? 'Collapse' : 'Expand'}>
-          {isExpanded(node) ? '▾' : '▸'}
+        <button
+          class="twist"
+          type="button"
+          tabindex="-1"
+          aria-expanded={isExpanded(node)}
+          aria-label={isExpanded(node) ? 'Collapse' : 'Expand'}
+          title={isExpanded(node) ? 'Collapse' : 'Expand'}
+          use:press={() => toggle(node)}
+        >
+          <TwistIcon open={isExpanded(node)} />
         </button>
         <!-- svelte-ignore a11y_no_static_element_interactions -->
         <span
@@ -212,11 +221,11 @@
             tabindex="-1"
             aria-expanded={isExpandedHits(node)}
             aria-label={isExpandedHits(node) ? 'Hide hits' : 'Show hits'}
-            onclick={(e) => {
-              e.stopPropagation();
-              onToggleHits(node);
-            }}
-          >{isExpandedHits(node) ? '▾' : '▸'}</button>
+            title={isExpandedHits(node) ? 'Hide hits' : 'Show hits'}
+            use:press={() => onToggleHits(node)}
+          >
+            <TwistIcon open={isExpandedHits(node)} />
+          </button>
         {/if}
         <button
           class="tree-row file"
@@ -225,11 +234,12 @@
           tabindex="-1"
           role="treeitem"
           aria-selected={isSelected(node)}
-          style={`padding-left: ${hitsActive ? 4 + depth * 14 : 24 + depth * 14}px`}
+          style={`padding-left: ${hitsActive ? 4 + depth * 14 : 8 + depth * 14}px`}
           onclick={() => openFile(node)}
           oncontextmenu={(e) => onPathMenu?.(e, node)}
           title={`${node.rel} (${formatMb(node.size)})${node.match_count ? `, ${formatHitCount(node.match_count, node.capped === true)} matches` : ''}`}
         >
+          {#if !hitsActive}<span class="twist-spacer" aria-hidden="true"></span>{/if}
           <span class="file-name">{node.name}</span>
           {#if openingKey === `${node.root_id}:${node.rel}`}
             <span class="file-open-spinner" role="status" aria-label="Loading file"></span>

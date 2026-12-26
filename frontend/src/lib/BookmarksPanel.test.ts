@@ -77,11 +77,47 @@ describe('bookmark rows', () => {
     expect(view.target.querySelector('.bm-readonly')?.textContent).toBe(BOOKMARKS_READ_ONLY_NOTICE);
     const box = view.target.querySelector('.bm-tree-toggle') as HTMLInputElement;
     expect(box.disabled).toBe(true);
+    await tick();
     (view.target.querySelector('.bm-chevron') as HTMLButtonElement).click();
     await tick();
     expect(view.target.textContent).not.toContain('Edit');
     expect(view.target.textContent).not.toContain('Delete');
     expect(view.target.querySelector('.bm-confirm')).toBeNull();
+    await view.destroy();
+  });
+
+  it('expands a bookmark from its chevron without opening it', async () => {
+    let opened = 0;
+    const view = render({ onOpenBookmark: () => { opened += 1; } });
+    const chevron = view.target.querySelector('.bm-chevron') as HTMLButtonElement;
+    expect(chevron.getAttribute('aria-expanded')).toBe('false');
+    expect(chevron.getAttribute('aria-label')).toBe('Show note and actions');
+    expect(chevron.querySelector('svg.twist-icon')?.getAttribute('width')).toBe('16');
+    let bubbled = 0;
+    view.target.addEventListener('click', () => { bubbled += 1; });
+    await tick();
+    chevron.click();
+    await tick();
+    expect(bubbled).toBe(0);
+    expect(opened).toBe(0);
+    expect(chevron.getAttribute('aria-expanded')).toBe('true');
+    expect(view.target.querySelector('.bm-note')?.textContent).toContain('a note');
+    await view.destroy();
+  });
+
+  it('marks a tag folder expanded and draws the caret', async () => {
+    let toggled = '';
+    const view = render({
+      treeView: true,
+      openTags: ['tag:work'],
+      onToggleFolder: (key: string) => { toggled = key; },
+    });
+    const head = view.target.querySelector('.bm-folder-head') as HTMLButtonElement;
+    expect(head.getAttribute('aria-expanded')).toBe('true');
+    expect(head.getAttribute('title')).toBe('Collapse');
+    expect(head.querySelector('svg.twist-icon.open')).not.toBeNull();
+    head.click();
+    expect(toggled).toBe('tag:work');
     await view.destroy();
   });
 });
