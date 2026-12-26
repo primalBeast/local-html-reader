@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import os
+import sys
 import threading
 import time
+import types
 from pathlib import Path
 
 import pytest
@@ -182,3 +185,98 @@ def test_browse_directory_runs_one_dialog_at_a_time(monkeypatch: pytest.MonkeyPa
     first.join(2)
     second.join(2)
     assert calls == ["D:\\docs", None]
+
+
+def test_browse_directory_normalizes_a_non_empty_path(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr(folder_dialog, "_pick", lambda initial: "D:/Docs/html")
+    result = folder_dialog.browse_directory("D:/Docs")
+    assert result == {
+        "cancelled": False,
+        "path": os.path.normpath("D:/Docs/html"),
+        "reason": "",
+    }
+
+    monkeypatch.setattr(folder_dialog, "_pick", lambda initial: "")
+    cancelled = folder_dialog.browse_directory(None)
+    assert cancelled == {"cancelled": True, "path": "", "reason": ""}
+
+
+def test_tk_folder_dialog_raises_itself_then_clears_topmost(monkeypatch: pytest.MonkeyPatch):
+    events: list[object] = []
+
+    class Root:
+        def withdraw(self) -> None:
+            events.append("withdraw")
+
+        def update(self) -> None:
+            events.append("update")
+
+        def attributes(self, name: str, value: bool) -> None:
+            events.append(("attributes", name, value))
+
+        def lift(self) -> None:
+            events.append("lift")
+
+    def askdirectory(**kwargs: object) -> str:
+        events.append(("askdirectory", kwargs.get("initialdir")))
+        return "C:/Temp/Docs"
+
+    tk_mod = types.ModuleType("tkinter")
+    tk_mod.Tk = Root  # type: ignore[attr-defined]
+    fd_mod = types.ModuleType("tkinter.filedialog")
+    fd_mod.askdirectory = askdirectory  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "tkinter", tk_mod)
+    monkeypatch.setitem(sys.modules, "tkinter.filedialog", fd_mod)
+    monkeypatch.setattr(folder_dialog._TkFolderDialog, "_instance", None)
+
+    dialog = folder_dialog._TkFolderDialog.shared()
+    try:
+        assert dialog.ask("C:/Temp") == "C:/Temp/Docs"
+    finally:
+        folder_dialog._TkFolderDialog._instance = None
+
+    ask_at = events.index(("askdirectory", "C:/Temp"))
+    assert events.index(("attributes", "-topmost", True)) < ask_at
+    assert events.index("lift") < ask_at
+    assert events.index(("attributes", "-topmost", False)) > ask_at
+
+
+def test_tk_folder_dialog_still_returns_when_topmost_fails(monkeypatch: pytest.MonkeyPatch):
+    events: list[object] = []
+
+    class Root:
+        def withdraw(self) -> None:
+            return None
+
+        def update(self) -> None:
+            return None
+
+        def attributes(self, name: str, value: bool) -> None:
+            events.append(("attributes", name, value))
+            if value:
+                raise RuntimeError("topmost unsupported")
+
+        def lift(self) -> None:
+            events.append("lift")
+
+    def askdirectory(**kwargs: object) -> str:
+        events.append("askdirectory")
+        return "C:/Temp/Docs"
+
+    tk_mod = types.ModuleType("tkinter")
+    tk_mod.Tk = Root  # type: ignore[attr-defined]
+    fd_mod = types.ModuleType("tkinter.filedialog")
+    fd_mod.askdirectory = askdirectory  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "tkinter", tk_mod)
+    monkeypatch.setitem(sys.modules, "tkinter.filedialog", fd_mod)
+    monkeypatch.setattr(folder_dialog._TkFolderDialog, "_instance", None)
+
+    dialog = folder_dialog._TkFolderDialog.shared()
+    try:
+        assert dialog.ask(None) == "C:/Temp/Docs"
+    finally:
+        folder_dialog._TkFolderDialog._instance = None
+
+    assert "askdirectory" in events
+    assert ("attributes", "-topmost", False) in events
+    assert "lift" not in events

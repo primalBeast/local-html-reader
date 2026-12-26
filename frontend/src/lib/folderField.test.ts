@@ -203,4 +203,39 @@ describe('folder field browse button', () => {
     expect(view.target.querySelector('.folder-field')?.getAttribute('data-blocked')).toBe('false');
     await view.destroy();
   });
+
+  it('shows the picker note when browse fails on a path that is already valid', async () => {
+    const view = render({
+      value: 'D:\\Docs\\html',
+      required: true,
+      validate: async () => validDir,
+      browse: async () => ({ cancelled: true, path: '', reason: 'Folder picker is not available' }),
+    });
+    await settle();
+    (view.target.querySelector('button') as HTMLButtonElement).click();
+    await settle();
+    const messages = [...view.target.querySelectorAll('.folder-field-msg')].map((node) => node.textContent);
+    expect(messages).toContain('Folder found');
+    expect(messages).toContain('Folder picker is not available');
+    await view.destroy();
+  });
+
+  it('shows the picker note when browse throws on a path that is already invalid', async () => {
+    const view = render({
+      value: 'D:\\missing',
+      required: true,
+      validate: async () => missingDir,
+      browse: async () => {
+        throw new Error('no display');
+      },
+    });
+    await settle();
+    (view.target.querySelector('button') as HTMLButtonElement).click();
+    await settle();
+    const messages = [...view.target.querySelectorAll('.folder-field-msg')].map((node) => node.textContent);
+    expect(messages).toContain('Folder not found');
+    expect(messages).toContain('Folder picker is not available');
+    expect(view.target.querySelector('.folder-field')?.getAttribute('data-blocked')).toBe('true');
+    await view.destroy();
+  });
 });

@@ -43,7 +43,8 @@ def browse_directory(initial: str | None = None) -> dict[str, Any]:
             return {"cancelled": True, "path": "", "reason": _UNAVAILABLE}
     if not chosen:
         return {"cancelled": True, "path": "", "reason": ""}
-    return {"cancelled": False, "path": str(chosen), "reason": ""}
+    # Tk returns forward slashes on Windows. Store the native form.
+    return {"cancelled": False, "path": os.path.normpath(str(chosen)), "reason": ""}
 
 
 def _pick(initial: str | None) -> str | None:
@@ -132,7 +133,22 @@ class _TkFolderDialog:
                 }
                 if initial:
                     kwargs["initialdir"] = initial
-                chosen = filedialog.askdirectory(**kwargs)
-                reply.put(chosen or "")
+                # A withdrawn Tk root otherwise opens behind the browser on Windows.
+                try:
+                    root.attributes("-topmost", True)
+                    root.lift()
+                except Exception:
+                    logger.debug("Could not raise the folder dialog", exc_info=True)
+                try:
+                    chosen = filedialog.askdirectory(**kwargs)
+                except Exception as exc:
+                    reply.put(exc)
+                else:
+                    reply.put(chosen or "")
+                finally:
+                    try:
+                        root.attributes("-topmost", False)
+                    except Exception:
+                        logger.debug("Could not clear folder dialog topmost", exc_info=True)
             except Exception as exc:
                 reply.put(exc)
